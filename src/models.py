@@ -262,7 +262,11 @@ def ols(X, y):
     """Least squares with an intercept; returns a predict function."""
     X1 = np.column_stack([np.ones(len(X)), X])
     b = np.linalg.lstsq(X1, y, rcond=None)[0]
-    return lambda Z: b[0] + np.asarray(Z, float) @ b[1:]
+
+    def predict(Z):
+        return b[0] + np.asarray(Z, float) @ b[1:]
+    predict.coef = b
+    return predict
 
 
 def log_har(d):
