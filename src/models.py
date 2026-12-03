@@ -24,7 +24,7 @@ import pandas as pd
 
 from src import data
 from src.params import (VOL_FLOOR, LOG_COLS, LOG_CENTER_COLS, LOG1P_COLS, RAW_COLS, GROUPS, SETS,
-                        N_FOLDS, OOF_DIR, SPLIT_SEED)
+                        N_FOLDS, OOF_DIR, SPLIT_SEED, ENET_L1_RATIOS, N_LAMBDAS)
 
 OOF_COLS = ["stock_id", "time_id", "fold", "y", "mu", "s2", "yhat_rmspe", "yhat_qlike"]
 WINDOW_GROUPS = ("A", "vol_other", "book_L1", "L2", "trade")
@@ -307,9 +307,190 @@ def fit_har_fe(tr, va, inner, set_name):
     return {"mu": fp(tr, va), "s2": s2_for(s2, va["stock_id"])}
 
 
+# ----------------------------------------------------------------------------------------------
+# Linear family
+# ----------------------------------------------------------------------------------------------
+# One weighted objective (proposal, section 4), on features standardized with the training rows:
+#     min_b  1/n sum_i w_i (t_i - z_i'b)^2 + penalty(b),
+# with t = log y and w = 1 (log models), or t = y and w = 1/y^2 (level models: the loss is then
+# RMSPE^2, so the fit targets the metric directly). Stock fixed effects enter by Frisch-Waugh-
+# Lovell: t and z are demeaned within each stock with (weighted) training means, so the per-stock
+# intercepts are unpenalized and restored at prediction. Penalties are chosen on the inner fold.
+
+
+class Within:
+    """Within-stock (weighted) demeaning of X and t, then standardization of X (FWL)."""
+
+    def fit(self, X, t, stock_id, w):
+        stock_id = np.asarray(stock_id)
+        w = np.asarray(w, float) / np.mean(w)
+        sw = pd.Series(w).groupby(stock_id).sum()
+        self.xbar_ = pd.DataFrame(X * w[:, None]).groupby(stock_id).sum().div(sw, axis=0)
+        self.tbar_ = pd.Series(t * w).groupby(stock_id).sum() / sw
+        Xd = X - self.xbar_.reindex(stock_id).to_numpy()
+        sd = np.sqrt((w[:, None] * Xd ** 2).sum(axis=0) / w.sum())
+        self.sd_ = np.where(sd > 0, sd, 1.0)
+        return Xd / self.sd_, t - self.tbar_.reindex(stock_id).to_numpy(), w
+
+    def z(self, X, stock_id):
+        xbar = self.xbar_.reindex(np.asarray(stock_id)).to_numpy()
+        assert np.isfinite(xbar).all(), "stock without training rows"
+        return (X - xbar) / self.sd_
+
+    def predict(self, Z, b, stock_id):
+        return self.tbar_.reindex(np.asarray(stock_id)).to_numpy() + Z @ b
+
+
+def group_lasso(G, c, groups, lam, b0=None, tol=1e-9, max_iter=50_000):
+    """Group lasso by proximal gradient (FISTA) on the Gram form of the least squares loss.
+
+    Minimizes  1/2 b'Gb - c'b + lam sum_g sqrt(p_g) ||b_g||_2,  which equals
+    1/(2n) ||t - Zb||^2 + penalty up to a constant when G = Z'Z/n and c = Z't/n.
+    Each step is a gradient step on the smooth part with step 1/L (L = largest eigenvalue of G),
+    then the proximal map of the penalty, which is block soft-thresholding:
+        b_g <- max(0, 1 - step lam sqrt(p_g) / ||v_g||) v_g.
+    A group is either zero as a whole or active as a whole. FISTA adds Nesterov momentum.
+    """
+    groups = np.asarray(groups)
+    labels = list(dict.fromkeys(groups))
+    idx = [np.flatnonzero(groups == g) for g in labels]
+    step = 1.0 / np.linalg.eigvalsh(G).max()
+    thr = step * lam * np.sqrt([len(i) for i in idx])
+    b = np.zeros(len(c)) if b0 is None else b0.copy()
+    z, theta = b.copy(), 1.0
+    for _ in range(max_iter):
+        v = z - step * (G @ z - c)
+        b_new = np.zeros_like(v)
+        for i, th in zip(idx, thr):
+            nv = np.linalg.norm(v[i])
+            if nv > th:
+                b_new[i] = (1 - th / nv) * v[i]
+        theta_new = (1 + np.sqrt(1 + 4 * theta ** 2)) / 2
+        z = b_new + (theta - 1) / theta_new * (b_new - b)
+        done = np.linalg.norm(b_new - b) <= tol * max(1.0, np.linalg.norm(b))
+        b, theta = b_new, theta_new
+        if done:
+            break
+    return b
+
+
+def group_lambda_max(c, groups):
+    """Smallest lam with b = 0: max over groups of ||c_g|| / sqrt(p_g)."""
+    groups = np.asarray(groups)
+    return max(np.linalg.norm(c[groups == g]) / np.sqrt((groups == g).sum()) for g in dict.fromkeys(groups))
+
+
+def linear_path(kind, Z, t, w, groups, params=None):
+    """Coefficients of one linear model on standardized, within-demeaned (Z, t) with weights w.
+
+    Returns a list of (params, b): the whole penalty path, or the single fit at `params`.
+    """
+    from sklearn.linear_model import enet_path
+    n = len(t)
+    sw = np.sqrt(w)
+    Zw, tw = Z * sw[:, None], t * sw
+    if kind in ("ols", "wls"):
+        return [({}, np.linalg.lstsq(Zw, tw, rcond=None)[0])]
+    G, c = Zw.T @ Zw / n, Zw.T @ tw / n
+    if kind == "ridge":
+        ev, Q = np.linalg.eigh(G)
+        lams = [params["lambda"]] if params else np.logspace(-8, 2, N_LAMBDAS)
+        return [({"lambda": float(l)}, Q @ ((Q.T @ c) / (ev + l))) for l in lams]
+    if kind in ("lasso", "lasso_lev", "enet"):
+        ratios = [params["l1_ratio"]] if params else ((1.0,) if kind != "enet" else ENET_L1_RATIOS)
+        out = []
+        for r in ratios:
+            kw = {"alphas": [params["lambda"]]} if params else {"alphas": N_LAMBDAS, "eps": 1e-6}
+            alphas, coefs, _ = enet_path(Zw, tw, l1_ratio=r, precompute=G * n, Xy=c * n, max_iter=5000, tol=1e-6, **kw)
+            out += [({"lambda": float(a), "l1_ratio": r}, coefs[:, j]) for j, a in enumerate(alphas)]
+        return out
+    if kind == "glasso":
+        if params:
+            return [(params, group_lasso(G, c, groups, params["lambda"]))]
+        lams = group_lambda_max(c, groups) * np.logspace(0, -6, N_LAMBDAS)
+        out, b = [], None
+        for l in lams:
+            b = group_lasso(G, c, groups, l, b0=b)
+            out.append(({"lambda": float(l)}, b))
+        return out
+    raise ValueError(kind)
+
+
+LINEAR = {                                     # kind -> target space
+    "ols": "log", "ridge": "log", "lasso": "log", "enet": "log", "glasso": "log",
+    "wls": "level", "lasso_lev": "level",
+}
+
+
+class LinearFit:
+    """A linear model with stock fixed effects, fitted on one set of rows."""
+
+    def __init__(self, kind, cols):
+        self.kind, self.cols, self.level = kind, cols, LINEAR[kind] == "level"
+        self.groups = [group_of(c) for c in cols]
+
+    def _xtw(self, d):
+        y = d["y"].to_numpy(float)
+        X = self.prep_(d).to_numpy()
+        return X, (y if self.level else np.log(y)), (1 / y ** 2 if self.level else np.ones(len(y)))
+
+    def fit(self, d, params=None):
+        self.prep_ = Prep(self.cols, rvbar=False, vol_levels=self.level).fit(d)
+        X, t, w = self._xtw(d)
+        self.within_ = Within()
+        Z, td, w = self.within_.fit(X, t, d["stock_id"], w)
+        self.path_ = linear_path(self.kind, Z, td, w, self.groups, params)
+        return self
+
+    def predict(self, d, b):
+        """Fitted target (log y, or y for level models) at coefficients b."""
+        Z = self.within_.z(self.prep_(d).to_numpy(), d["stock_id"])
+        return self.within_.predict(Z, b, d["stock_id"])
+
+    def val_loss(self, d, b):
+        """Inner-fold loss: MSE of log y (log models) or RMSPE^2 (level models)."""
+        f, y = self.predict(d, b), d["y"].to_numpy(float)
+        if self.level:
+            return float(np.mean(((y - np.maximum(f, VOL_FLOOR)) / y) ** 2))
+        return float(np.mean((np.log(y) - f) ** 2))
+
+
+def fit_linear(tr, va, inner, set_name, kind="ols"):
+    """Penalty and s2 from the inner fold; refit on the 4 outer-train folds."""
+    cols = set_columns(set_name, tr, linear=True)
+    it, iv = tr[~inner], tr[inner]
+    m = LinearFit(kind, cols).fit(it)
+    loss = [m.val_loss(iv, b) for _, b in m.path_]
+    j = int(np.argmin(loss))
+    params, b_in = m.path_[j]
+    full = LinearFit(kind, cols).fit(tr, params or None)
+    b = full.path_[0][1]
+    pred = full.predict(va, b)
+    block = [i for i, (p, _) in enumerate(m.path_) if p.get("l1_ratio") == params.get("l1_ratio")]
+    info = {**params, "nonzero": int((np.abs(b) > 0).sum()), "n_coef": len(b),
+            "edge": len(block) > 1 and j in (block[0], block[-1])}
+    if kind == "glasso":
+        info["groups"] = sorted({g for g, x in zip(full.groups, b) if x != 0})
+    if full.level:
+        return {"yhat": pred, "info": info}
+    s2 = stock_s2(np.log(iv["y"]), m.predict(iv, b_in), iv["stock_id"])
+    return {"mu": pred, "s2": s2_for(s2, va["stock_id"]), "info": info}
+
+
+def penalty_path(kind, set_name, k=0):
+    """Whole penalty path of fold k's inner fit (for plots): (coefficients, params, inner-fold loss)."""
+    tr, va, inner = fold_frames(k, set_name)
+    m = LinearFit(kind, set_columns(set_name, tr, linear=True)).fit(tr[~inner])
+    coef = pd.DataFrame([b for _, b in m.path_], columns=m.cols)
+    params = pd.DataFrame([p for p, _ in m.path_])
+    params["inner_loss"] = [m.val_loss(tr[inner], b) for _, b in m.path_]
+    return coef, params, dict(zip(m.cols, m.groups))
+
+
 MODELS = {
     "naive": fit_naive,
     "har": fit_har,
     "har_log": fit_har_log,
     "har_fe": fit_har_fe,
+    **{k: (lambda tr, va, inner, set_name, _k=k: fit_linear(tr, va, inner, set_name, kind=_k)) for k in LINEAR},
 }
