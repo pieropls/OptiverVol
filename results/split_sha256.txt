@@ -1,0 +1,4 @@
+seed 20261203
+sha256 ecacbf6a981f502b4e71a55fadd90d92ef2e81a5fc7ab7d0cdf9c326ce68c90e
+hash of the CSV text 'time_id,fold' (one row per time_id, sorted by time_id; fold -1 = test), see data.split_sha256
+test time_ids 766 of 3830 (0.2000); folds 0-4: [613, 613, 613, 613, 612]

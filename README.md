@@ -23,6 +23,8 @@
 
 ## Evaluation protocol
 
+**Validation.** On the first version's split (seed 230) and with its fold-mean score, this code reproduces the first version's benchmarks to 4 decimals: naive 0.3426 / 0.1801, HAR in levels 0.3379 / 0.1645, log HAR 0.2593 (RMSPE / QLIKE).
+
 ## Models
 
 ## Results
