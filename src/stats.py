@@ -85,3 +85,59 @@ def mcs(oofs, metric, size=0.10, reps=5000, block_size=1, seed=SEED):
     out = m.pvalues.rename(columns={"Pvalue": "mcs_p"})
     out["in_mcs"] = out.index.isin(m.included)
     return out.reindex(L.columns)
+
+
+# ----------------------------------------------------------------------------------------------
+# Comparison grid (08_comparison)
+# ----------------------------------------------------------------------------------------------
+NAMES = {"naive": "Naive", "har": "HAR", "har_log": "HAR-log", "har_fe": "HAR-FE", "ols": "OLS", "ridge": "Ridge",
+         "lasso": "Lasso", "enet": "Elastic net", "glasso": "Group lasso", "wls": "WLS (levels)",
+         "lasso_lev": "Lasso (levels)", "rf": "Random forest", "xgb": "XGBoost", "lgb": "LightGBM",
+         "cat": "CatBoost", "mlp": "MLP"}
+PREVIOUS = {"B": "A", "C": "B"}
+
+
+def score_grid(oofs):
+    """One row per (model, set): pooled RMSPE and QLIKE, and the number of OOF rows."""
+    rows = [{"model": m, "set": s, **scores(o), "rows": len(o)} for (m, s), o in oofs.items()]
+    return pd.DataFrame(rows)
+
+
+def dm_table(oofs, benchmark=("har", "A")):
+    """DM tests of every (model, set) against the benchmark and against the same model on the
+    previous information set (B vs A, C vs B)."""
+    rows = []
+    for (m, s), o in oofs.items():
+        for metric in METRICS:
+            r = {"model": m, "set": s, "metric": metric}
+            if (m, s) != benchmark:
+                d = dm(o, oofs[benchmark], metric)
+                r.update({"vs_benchmark_diff": d["mean_diff"], "vs_benchmark_t": d["t"], "vs_benchmark_p": d["p"]})
+            if s in PREVIOUS and (m, PREVIOUS[s]) in oofs:
+                d = dm(o, oofs[(m, PREVIOUS[s])], metric)
+                r.update({"vs_previous_diff": d["mean_diff"], "vs_previous_t": d["t"], "vs_previous_p": d["p"]})
+            rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def mcs_table(oofs, reps=5000):
+    """90% MCS on the CV per-time_id losses, for both metrics; one row per (model, set)."""
+    keyed = {f"{m}__{s}": o for (m, s), o in oofs.items()}
+    out = []
+    for metric in METRICS:
+        t = mcs(keyed, metric, reps=reps)
+        t.index = pd.MultiIndex.from_tuples([tuple(k.split("__")) for k in t.index], names=["model", "set"])
+        out.append(t.rename(columns={"mcs_p": f"{metric}_mcs_p", "in_mcs": f"{metric}_in_mcs"}))
+    return pd.concat(out, axis=1).reset_index()
+
+
+def shapley_split(grid, simple, flexible, metric="rmspe", low="A", high="C"):
+    """Two-player Shapley split of the gain from (simple, low) to (flexible, high) into the value of
+    information (low -> high set) and the value of the model (simple -> flexible), each averaged
+    over the two orders."""
+    g = grid.set_index(["model", "set"])[metric]
+    s_lo, s_hi, f_lo, f_hi = g[(simple, low)], g[(simple, high)], g[(flexible, low)], g[(flexible, high)]
+    info = 0.5 * ((s_hi - s_lo) + (f_hi - f_lo))
+    model = 0.5 * ((f_lo - s_lo) + (f_hi - s_hi))
+    return {"total": f_hi - s_lo, "information": info, "model": model,
+            "information_share": info / (info + model) if info + model != 0 else np.nan}

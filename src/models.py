@@ -24,7 +24,8 @@ import pandas as pd
 
 from src import data
 from src.params import (VOL_FLOOR, LOG_COLS, LOG_CENTER_COLS, LOG1P_COLS, RAW_COLS, GROUPS, SETS,
-                        N_FOLDS, OOF_DIR, SPLIT_SEED, ENET_L1_RATIOS, N_LAMBDAS)
+                        N_FOLDS, OOF_DIR, SPLIT_SEED, ENET_L1_RATIOS, N_LAMBDAS, LGB_PARAMS,
+                        XGB_PARAMS, CAT_PARAMS, RF_PARAMS, MAX_ROUNDS, EARLY_STOP, REFIT_FACTOR)
 
 OOF_COLS = ["stock_id", "time_id", "fold", "y", "mu", "s2", "yhat_rmspe", "yhat_qlike"]
 WINDOW_GROUPS = ("A", "vol_other", "book_L1", "L2", "trade")
@@ -397,12 +398,21 @@ def linear_path(kind, Z, t, w, groups, params=None):
         lams = [params["lambda"]] if params else np.logspace(-8, 2, N_LAMBDAS)
         return [({"lambda": float(l)}, Q @ ((Q.T @ c) / (ev + l))) for l in lams]
     if kind in ("lasso", "lasso_lev", "enet"):
+        # Coordinate descent. On set C the market features are nearly collinear (Gram condition
+        # number ~1e7) and the smallest penalties may stop before the duality-gap tolerance; the
+        # objective is then within ~1e-5 of its minimum. Such fits are flagged with
+        # "cd_not_converged" instead of raising warnings.
+        import warnings
+        from sklearn.exceptions import ConvergenceWarning
         ratios = [params["l1_ratio"]] if params else ((1.0,) if kind != "enet" else ENET_L1_RATIOS)
         out = []
         for r in ratios:
             kw = {"alphas": [params["lambda"]]} if params else {"alphas": N_LAMBDAS, "eps": 1e-6}
-            alphas, coefs, _ = enet_path(Zw, tw, l1_ratio=r, precompute=G * n, Xy=c * n, max_iter=5000, tol=1e-6, **kw)
-            out += [({"lambda": float(a), "l1_ratio": r}, coefs[:, j]) for j, a in enumerate(alphas)]
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", ConvergenceWarning)
+                alphas, coefs, _ = enet_path(Zw, tw, l1_ratio=r, precompute=G * n, Xy=c * n, max_iter=100_000, tol=1e-6, **kw)
+            bad = sum(issubclass(x.category, ConvergenceWarning) for x in caught)
+            out += [({"lambda": float(a), "l1_ratio": r, "cd_not_converged": bad}, coefs[:, j]) for j, a in enumerate(alphas)]
         return out
     if kind == "glasso":
         if params:
@@ -463,11 +473,13 @@ def fit_linear(tr, va, inner, set_name, kind="ols"):
     loss = [m.val_loss(iv, b) for _, b in m.path_]
     j = int(np.argmin(loss))
     params, b_in = m.path_[j]
+    params = {k: v for k, v in params.items() if k != "cd_not_converged"}
     full = LinearFit(kind, cols).fit(tr, params or None)
     b = full.path_[0][1]
     pred = full.predict(va, b)
     block = [i for i, (p, _) in enumerate(m.path_) if p.get("l1_ratio") == params.get("l1_ratio")]
-    info = {**params, "nonzero": int((np.abs(b) > 0).sum()), "n_coef": len(b),
+    info = {**params, "cd_not_converged": int(sum(p.get("cd_not_converged", 0) for p, _ in m.path_ + full.path_)),
+            "nonzero": int((np.abs(b) > 0).sum()), "n_coef": len(b),
             "edge": len(block) > 1 and j in (block[0], block[-1])}
     if kind == "glasso":
         info["groups"] = sorted({g for g, x in zip(full.groups, b) if x != 0})
@@ -487,10 +499,105 @@ def penalty_path(kind, set_name, k=0):
     return coef, params, dict(zip(m.cols, m.groups))
 
 
+# ----------------------------------------------------------------------------------------------
+# Trees
+# ----------------------------------------------------------------------------------------------
+# Boosting (LightGBM, XGBoost, CatBoost): fit log y with MSE on the 3 inner-train folds with early
+# stopping on the inner fold (s2 from its residuals there), then refit on the 4 outer-train folds
+# with round(1.2 x best iteration) rounds. Random forest: fit once on the 4 outer-train folds;
+# s2 from the out-of-bag predictions. Inputs: the set's features on the model scale plus
+# stock_rvbar; stock_clu enters as a numeric code.
+
+
+def _boost(lib, Xt, yt, Xv=None, yv=None, rounds=None):
+    """Fit one booster. With a validation set: early stopping, returns (model, best_iter, curve).
+    With rounds: a fixed number of rounds, returns (model, rounds, None)."""
+    if lib == "lgb":
+        import lightgbm as lgb
+        dt = lgb.Dataset(Xt, yt, free_raw_data=False)
+        if rounds:
+            return lgb.train(LGB_PARAMS, dt, num_boost_round=rounds), rounds, None
+        ev = {}
+        m = lgb.train(LGB_PARAMS, dt, num_boost_round=MAX_ROUNDS, valid_sets=[lgb.Dataset(Xv, yv, reference=dt)],
+                      valid_names=["inner"], callbacks=[lgb.early_stopping(EARLY_STOP, verbose=False), lgb.record_evaluation(ev)])
+        return m, m.best_iteration, ev["inner"]["l2"]
+    if lib == "xgb":
+        import xgboost as xgb
+        dt = xgb.DMatrix(Xt, yt)
+        if rounds:
+            return xgb.train(XGB_PARAMS, dt, num_boost_round=rounds), rounds, None
+        ev = {}
+        m = xgb.train({**XGB_PARAMS, "eval_metric": "rmse"}, dt, num_boost_round=MAX_ROUNDS, evals=[(xgb.DMatrix(Xv, yv), "inner")],
+                      early_stopping_rounds=EARLY_STOP, evals_result=ev, verbose_eval=False)
+        return m, m.best_iteration + 1, [r ** 2 for r in ev["inner"]["rmse"]]
+    if lib == "cat":
+        from catboost import CatBoostRegressor
+        if rounds:
+            return CatBoostRegressor(iterations=rounds, **CAT_PARAMS).fit(Xt, yt), rounds, None
+        m = CatBoostRegressor(iterations=MAX_ROUNDS, od_type="Iter", od_wait=EARLY_STOP, use_best_model=True, **CAT_PARAMS)
+        m.fit(Xt, yt, eval_set=(Xv, yv))
+        return m, m.get_best_iteration() + 1, [r ** 2 for r in m.get_evals_result()["validation"]["RMSE"]]
+    raise ValueError(lib)
+
+
+def _predict(lib, m, X, n):
+    if lib == "lgb":
+        return m.predict(X, num_iteration=n)
+    if lib == "xgb":
+        import xgboost as xgb
+        return m.predict(xgb.DMatrix(X), iteration_range=(0, n))
+    return m.predict(X)
+
+
+def fit_boost(tr, va, inner, set_name, lib="lgb"):
+    cols = set_columns(set_name, tr)
+    it, iv = tr[~inner], tr[inner]
+    t0 = time.time()
+    p_in = Prep(cols).fit(it)
+    m, best, curve = _boost(lib, p_in(it), np.log(it["y"].to_numpy()), p_in(iv), np.log(iv["y"].to_numpy()))
+    s2 = stock_s2(np.log(iv["y"]), _predict(lib, m, p_in(iv), best), iv["stock_id"])
+    t1 = time.time()
+    n = max(1, int(round(REFIT_FACTOR * best)))
+    p_out = Prep(cols).fit(tr)
+    m, _, _ = _boost(lib, p_out(tr), np.log(tr["y"].to_numpy()), rounds=n)
+    mu = _predict(lib, m, p_out(va), n)
+    info = {"best_iter": int(best), "refit_rounds": n, "inner_seconds": round(t1 - t0, 2),
+            "refit_seconds": round(time.time() - t1, 2), "n_features": len(cols) + 1, "curve": [float(c) for c in curve]}
+    return {"mu": mu, "s2": s2_for(s2, va["stock_id"]), "info": info}
+
+
+def fit_rf(tr, va, inner, set_name):
+    from sklearn.ensemble import RandomForestRegressor
+    cols = set_columns(set_name, tr)
+    p = Prep(cols).fit(tr)
+    logy = np.log(tr["y"].to_numpy())
+    m = RandomForestRegressor(**RF_PARAMS).fit(p(tr).to_numpy(), logy)
+    s2 = stock_s2(logy, m.oob_prediction_, tr["stock_id"])
+    return {"mu": m.predict(p(va).to_numpy()), "s2": s2_for(s2, va["stock_id"]),
+            "info": {"n_features": len(cols) + 1, "oob_r2": float(m.oob_score_)}}
+
+
 MODELS = {
     "naive": fit_naive,
     "har": fit_har,
     "har_log": fit_har_log,
     "har_fe": fit_har_fe,
     **{k: (lambda tr, va, inner, set_name, _k=k: fit_linear(tr, va, inner, set_name, kind=_k)) for k in LINEAR},
+    **{k: (lambda tr, va, inner, set_name, _k=k: fit_boost(tr, va, inner, set_name, lib=_k)) for k in ("lgb", "xgb", "cat")},
+    "rf": fit_rf,
 }
+
+
+if __name__ == "__main__":
+    # python -m src.models <model> [<model> ...] --sets A B C [--force]
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("models", nargs="+")
+    ap.add_argument("--sets", nargs="+", default=["A", "B", "C"])
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args()
+    for s in a.sets:
+        for name in a.models:
+            t = time.time()
+            cv_run(name, s, force=a.force)
+            print(f"done {name} {s} in {time.time() - t:.0f} s", flush=True)
