@@ -330,6 +330,10 @@ class Within:
         self.tbar_ = pd.Series(t * w).groupby(stock_id).sum() / sw
         Xd = X - self.xbar_.reindex(stock_id).to_numpy()
         sd = np.sqrt((w[:, None] * Xd ** 2).sum(axis=0) / w.sum())
+        Xc = X - (w[:, None] * X).sum(axis=0) / w.sum()
+        raw = np.sqrt((w[:, None] * Xc ** 2).sum(axis=0) / w.sum())
+        # a column constant within every stock would be rounding noise after demeaning
+        assert ((sd > 1e-8 * raw) | (raw == 0)).all(), "column absorbed by the stock fixed effects"
         self.sd_ = np.where(sd > 0, sd, 1.0)
         return Xd / self.sd_, t - self.tbar_.reindex(stock_id).to_numpy(), w
 
@@ -432,10 +436,14 @@ LINEAR = {                                     # kind -> target space
 }
 
 
+ABSORBED = ("stock_load1", "stock_load2")     # constant per stock within a fold: the fixed effects absorb them
+
+
 class LinearFit:
     """A linear model with stock fixed effects, fitted on one set of rows."""
 
     def __init__(self, kind, cols):
+        cols = [c for c in cols if c not in ABSORBED]
         self.kind, self.cols, self.level = kind, cols, LINEAR[kind] == "level"
         self.groups = [group_of(c) for c in cols]
 

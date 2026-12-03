@@ -75,7 +75,7 @@ Every feature is computed from one window. Names are `{family}_{feature}_{h}`, w
 | `trade` | all `trade_*` | | | |
 | `mkt`, `stock` | set C | | | |
 
-**Stock level, in every set.** Linear models get stock fixed effects (an unpenalized intercept per stock, by within-stock demeaning on the training rows). Every other model gets `stock_rvbar`, the stock's mean $\log y$ on its training rows.
+**Stock level, in every set.** Linear models get stock fixed effects (an unpenalized intercept per stock, by within-stock demeaning on the training rows); these absorb `stock_load1`, `stock_load2`, which are constant per stock, so linear models leave them out. Every other model gets `stock_rvbar`, the stock's mean $\log y$ on its training rows.
 
 ## Evaluation protocol
 
@@ -127,7 +127,7 @@ Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% te
 - **In set A, logs and the stock level do most of the work.** HAR in levels scores 0.3331. The same three RVs in logs, back-transformed with a per-stock $s^2$ and with a fixed effect per stock (HAR-FE), score 0.2502.
 - **Every information set helps every family** (DM $\lvert t\rvert\ge 9.8$ against the previous set): OLS goes 0.2502 → 0.2419 → 0.2246, CatBoost 0.2459 → 0.2348 → 0.2232.
 - **Flexibility helps on A and B, not on C.** Boosting beats OLS by 0.004 on A and 0.007 on B. On C the gap is 0.0014 for CatBoost (DM $t=-1.2$) and nil for LightGBM and XGBoost; the 90% RMSPE confidence set keeps CatBoost, LightGBM and the five log-linear models on C. In the Shapley split of the gain over HAR-FE, information accounts for 89% (CatBoost) to 98% (random forest).
-- **Regularization does not matter at this sample size.** With 200,000 training rows and at most 66 features, ridge, lasso, elastic net and group lasso choose $\lambda$ near zero and match OLS. Group lasso keeps all five groups in every fold; level 2 (`L2`) enters together with level 1.
+- **Regularization does not matter at this sample size.** With 200,000 training rows and at most 64 features, ridge, lasso, elastic net and group lasso choose $\lambda$ near zero and match OLS. Group lasso keeps every group in every fold; level 2 (`L2`) enters together with level 1.
 - **Targeting RMSPE directly loses to the back-transform.** WLS with $w=1/y^2$ minimizes RMSPE² in sample but scores worse than OLS on $\log y$ (0.2426 vs 0.2419 on B, 0.2337 vs 0.2246 on C), and a few non-positive forecasts make its QLIKE unusable.
 - **MLP:** training in progress; its row is added when the three sets finish.
 - These numbers are not comparable with the first version's (e.g. linear on A+B+C, 0.2211 in CV): those used the neighbors' targets and another split.
