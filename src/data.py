@@ -381,3 +381,49 @@ def check_event_vs_grid(n_jobs=8):
         return {h: float(np.max(np.abs(grid_rv(book, h)[1] - v[f"rv_{h}"]))) for h in HORIZONS}
     out = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(one)(s) for s in stock_ids())
     return pd.DataFrame(out).max().to_dict()
+
+
+# ----------------------------------------------------------------------------------------------
+# Feature dictionary and Lee-Ready counts (02_features)
+# ----------------------------------------------------------------------------------------------
+
+FEATURE_DOC = {
+    "vol_rv": "sqrt(sum r^2), r = event-time log returns of WAP1",
+    "vol_rvs": "same as rv, on WAP* (depth-weighted WAP of levels 1 and 2)",
+    "vol_bv": "sqrt(pi/2 sum |r_j||r_{j-1}|), both returns in the horizon",
+    "vol_rq": "(n/3 sum r^4)^(1/4), n = returns in the horizon",
+    "book_spread": "(P^a_1 - P^b_1) / mid, time-weighted",
+    "book_depth1": "D1 = S^b_1 + S^a_1, time-weighted",
+    "book_depth12": "D1 + D2, time-weighted",
+    "book_imb1": "|S^b_1 - S^a_1| / D1, time-weighted",
+    "book_imb12": "|(S^b_1 + S^b_2) - (S^a_1 + S^a_2)| / (D1 + D2), time-weighted",
+    "book_gap": "((P^b_1 - P^b_2) + (P^a_2 - P^a_1)) / 2, time-weighted",
+    "trade_n": "seconds with trades",
+    "trade_vol": "sum of size",
+    "trade_size": "sum size / sum order_count (0 without trades)",
+    "trade_sgn": "|sum sign * size| / sum size, Lee-Ready sign (0 without trades)",
+}
+
+
+def dictionary():
+    """One row per base feature: name pattern, group, definition, model transform."""
+    from src.params import GROUPS, LOG_COLS, LOG_CENTER_COLS, LOG1P_COLS
+    rows = []
+    for base, doc in FEATURE_DOC.items():
+        c = f"{base}_600"
+        group = next(g for g, cols in GROUPS.items() if c in cols)
+        how = ("log, floored at 1e-5" if base.startswith("vol_") else "log" if c in LOG_COLS
+               else "log, centered per stock" if c in LOG_CENTER_COLS else "log1p" if c in LOG1P_COLS else "raw")
+        rows.append({"feature": f"{base}_{{600,300,150}}", "group": group, "definition": doc, "model transform": how})
+    return pd.DataFrame(rows)
+
+
+def sign_counts(n_jobs=8):
+    """Lee-Ready counts over all trade rows: rule used (quote / tick / none) and sign."""
+    def one(s):
+        book, trades = load_book(s), load_trades(s)
+        sign, rule, _ = trade_signs(book, trades, window_index(book)[0])
+        return pd.Series(rule).value_counts().add(pd.Series(sign).value_counts().rename(
+            {1: "sign +1", -1: "sign -1", 0: "sign 0"}), fill_value=0)
+    out = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(one)(s) for s in stock_ids())
+    return pd.concat(out, axis=1).sum(axis=1)
