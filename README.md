@@ -102,7 +102,35 @@ Every feature is computed from one window. Names are `{family}_{feature}_{h}`, w
 
 ## Results
 
-<!-- RESULTS -->
+Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% test set has not been opened.** Bold: best in the column. †: in the 90% model confidence set over the whole grid. Full tables: [`cv_scores.csv`](results/cv_scores.csv), [`dm.csv`](results/dm.csv), [`mcs.csv`](results/mcs.csv); notebook [`08_comparison`](notebooks/08_comparison.ipynb).
+
+| Model | RMSPE A | RMSPE B | RMSPE C | QLIKE A | QLIKE B | QLIKE C |
+|:--|--:|--:|--:|--:|--:|--:|
+| Naive | 0.3411 |  |  | 0.1827 |  |  |
+| HAR | 0.3331 |  |  | 0.1668 |  |  |
+| HAR-log | 0.2549 |  |  | 0.1537 |  |  |
+| HAR-FE | 0.2502 |  |  | 0.1479 |  |  |
+| OLS | 0.2502 | 0.2419 | 0.2246† | 0.1479 | 0.1358 | 0.1146† |
+| Ridge | 0.2502 | 0.2419 | 0.2245† | 0.1479 | 0.1358 | 0.1147† |
+| Lasso | 0.2503 | 0.2420 | 0.2245† | 0.1477 | 0.1357 | 0.1148† |
+| Elastic net | 0.2503 | 0.2420 | 0.2245† | 0.1477 | 0.1357 | 0.1148† |
+| Group lasso | 0.2502 | 0.2419 | 0.2245† | 0.1479 | 0.1357 | 0.1147† |
+| WLS (levels) | 0.2524 | 0.2426 | 0.2337 | 5.9196 | 1.1885† | 1.4833† |
+| Lasso (levels) | 0.2525 | 0.2426 | 0.2337 | 5.7513 | 1.2069† | 1.4509† |
+| Random forest | 0.2471 | 0.2421 | 0.2268 | 0.1423 | 0.1335 | 0.1184 |
+| XGBoost | 0.2465 | 0.2358 | 0.2250 | 0.1418 | 0.1246 | 0.1135† |
+| LightGBM | 0.2461 | 0.2354 | 0.2243† | **0.1415** | 0.1242 | 0.1133† |
+| CatBoost | **0.2459** | **0.2348** | **0.2232**† | 0.1415 | **0.1237** | **0.1125**† |
+
+<p align="center"><img src="assets/value_of_information.png" width="100%" alt="RMSPE by information set, and the Shapley split of the gain over HAR-FE into information and model"></p>
+
+- **In set A, logs and the stock level do most of the work.** HAR in levels scores 0.3331. The same three RVs in logs, back-transformed with a per-stock $s^2$ and with a fixed effect per stock (HAR-FE), score 0.2502.
+- **Every information set helps every family** (DM $\lvert t\rvert\ge 9.8$ against the previous set): OLS goes 0.2502 → 0.2419 → 0.2246, CatBoost 0.2459 → 0.2348 → 0.2232.
+- **Flexibility helps on A and B, not on C.** Boosting beats OLS by 0.004 on A and 0.007 on B. On C the gap is 0.0014 for CatBoost (DM $t=-1.2$) and nil for LightGBM and XGBoost; the 90% RMSPE confidence set keeps CatBoost, LightGBM and the five log-linear models on C. In the Shapley split of the gain over HAR-FE, information accounts for 89% (CatBoost) to 98% (random forest).
+- **Regularization does not matter at this sample size.** With 200,000 training rows and at most 66 features, ridge, lasso, elastic net and group lasso choose $\lambda$ near zero and match OLS. Group lasso keeps all five groups in every fold; level 2 (`L2`) enters together with level 1.
+- **Targeting RMSPE directly loses to the back-transform.** WLS with $w=1/y^2$ minimizes RMSPE² in sample but scores worse than OLS on $\log y$ (0.2426 vs 0.2419 on B, 0.2337 vs 0.2246 on C), and a few non-positive forecasts make its QLIKE unusable.
+- **MLP:** training in progress; its row is added when the three sets finish.
+- These numbers are not comparable with the first version's (e.g. linear on A+B+C, 0.2211 in CV): those used the neighbors' targets and another split.
 
 ## Repository structure and how to run
 
