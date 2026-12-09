@@ -188,16 +188,17 @@ def make_oof(va, mu=None, s2=None, yhat=None):
     return out[OOF_COLS]
 
 
-def oof_path(model, set_name):
-    return OOF_DIR / f"{model}__{set_name}.parquet"
+def oof_path(model, set_name, scheme="random"):
+    """cache/oof/<model>__<set>.parquet (CV folds) or cache/oof/<scheme>/... (robustness schemes)."""
+    return (OOF_DIR if scheme == "random" else OOF_DIR / scheme) / f"{model}__{set_name}.parquet"
 
 
-def load_oof(model, set_name):
-    return pd.read_parquet(oof_path(model, set_name))
+def load_oof(model, set_name, scheme="random"):
+    return data.assert_closed(pd.read_parquet(oof_path(model, set_name, scheme)))
 
 
-def load_info(model, set_name):
-    return json.loads(oof_path(model, set_name).with_suffix(".json").read_text())
+def load_info(model, set_name, scheme="random"):
+    return json.loads(oof_path(model, set_name, scheme).with_suffix(".json").read_text())
 
 
 # ----------------------------------------------------------------------------------------------
@@ -214,16 +215,22 @@ def cv_data(seed=SPLIT_SEED):
     return _FRAME[seed]
 
 
-def fold_frames(k, set_name, seed=SPLIT_SEED):
+def fold_frames(k, set_name, seed=SPLIT_SEED, scheme="random"):
     """(outer-train rows, validation rows, inner mask) of outer fold k.
 
     inner is a boolean array over the outer-train rows: True on the inner fold (k+1) mod 5.
     For set C, the mkt_* and stock_* columns fitted on the outer-train time_ids are merged in.
+    scheme "blocked" replaces the folds by contiguous blocks of the recovered time order (purged);
+    "knnx<h>" keeps the folds and excludes neighbors within h positions (evaluation/robustness).
     """
-    df = cv_data(seed)
+    if scheme == "blocked":
+        from src import evaluation
+        df = evaluation.blocked_frame(k)
+    else:
+        df = cv_data(seed)
     if uses_setc(set_name):
         from src import cross
-        df = df.merge(cross.fold_features(k, seed), on=["stock_id", "time_id"], how="left", validate="one_to_one")
+        df = df.merge(cross.fold_features(k, seed, scheme), on=["stock_id", "time_id"], how="left", validate="one_to_one")
     tr = data.assert_closed(df[df["fold"] != k].reset_index(drop=True))
     va = data.assert_closed(df[df["fold"] == k].reset_index(drop=True))
     inner = (tr["fold"] == (k + 1) % N_FOLDS).to_numpy()
@@ -240,33 +247,33 @@ def _fit_function(model):
     return MODELS[model]
 
 
-def cv_run(model, set_name, force=False, seed=SPLIT_SEED, verbose=True, **kw):
+def cv_run(model, set_name, force=False, seed=SPLIT_SEED, verbose=True, scheme="random", **kw):
     """Out-of-fold predictions of `model` on `set_name`, cached in cache/oof/<model>__<set>.parquet.
 
     The fit function MODELS[model](tr, va, inner, set_name, **kw) returns a dict with either
     mu and s2 (log models) or yhat (level models), an info dict (penalty, iterations, ...) and,
     for boosters and networks, the refit model (saved to cache/models/ for interpretability).
     """
-    path = oof_path(model, set_name)
+    path = oof_path(model, set_name, scheme)
     if path.exists() and not force:
         return data.assert_closed(pd.read_parquet(path))
     fit = _fit_function(model)
     parts, info = [], []
     for k in range(N_FOLDS):
-        tr, va, inner = fold_frames(k, set_name, seed)
+        tr, va, inner = fold_frames(k, set_name, seed, scheme)
         t0 = time.time()
         out = fit(tr, va, inner, set_name, **kw)
         sec = time.time() - t0
         parts.append(make_oof(va, out.get("mu"), out.get("s2"), out.get("yhat")))
         info.append({"fold": k, "seconds": round(sec, 2), **out.get("info", {})})
-        if "save" in out:
+        if "save" in out and scheme == "random":
             MODEL_DIR.mkdir(parents=True, exist_ok=True)
             out["save"](MODEL_DIR / f"{model}__{set_name}__fold{k}")
         if verbose:
             short = {a: b for a, b in out.get("info", {}).items() if a not in ("curve", "seeds")}
             print(f"{model} {set_name} fold {k}: {sec:.1f} s {short}", flush=True)
     oof = pd.concat(parts, ignore_index=True)
-    OOF_DIR.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     oof.to_parquet(path, index=False)
     path.with_suffix(".json").write_text(json.dumps(info, indent=1, default=float))
     return oof
@@ -555,32 +562,37 @@ def penalty_path(kind, set_name, k=0):
 # stock_rvbar; stock_clu enters as a numeric code.
 
 
-def _boost(lib, Xt, yt, Xv=None, yv=None, rounds=None):
-    """Fit one booster. With a validation set: early stopping, returns (model, best_iter, curve).
-    With rounds: a fixed number of rounds, returns (model, rounds, None)."""
+BOOST_PARAMS = {"lgb": LGB_PARAMS, "xgb": XGB_PARAMS, "cat": CAT_PARAMS}
+
+
+def _boost(lib, Xt, yt, Xv=None, yv=None, rounds=None, params=None):
+    """Fit one booster with BOOST_PARAMS[lib] updated by `params`. With a validation set: early
+    stopping, returns (model, best_iter, curve). With rounds: a fixed number of rounds, returns
+    (model, rounds, None)."""
+    P = {**BOOST_PARAMS[lib], **(params or {})}
     if lib == "lgb":
         import lightgbm as lgb
         dt = lgb.Dataset(Xt, yt, free_raw_data=False)
         if rounds:
-            return lgb.train(LGB_PARAMS, dt, num_boost_round=rounds), rounds, None
+            return lgb.train(P, dt, num_boost_round=rounds), rounds, None
         ev = {}
-        m = lgb.train(LGB_PARAMS, dt, num_boost_round=MAX_ROUNDS, valid_sets=[lgb.Dataset(Xv, yv, reference=dt)],
+        m = lgb.train(P, dt, num_boost_round=MAX_ROUNDS, valid_sets=[lgb.Dataset(Xv, yv, reference=dt)],
                       valid_names=["inner"], callbacks=[lgb.early_stopping(EARLY_STOP, verbose=False), lgb.record_evaluation(ev)])
         return m, m.best_iteration, ev["inner"]["l2"]
     if lib == "xgb":
         import xgboost as xgb
         dt = xgb.DMatrix(Xt, yt)
         if rounds:
-            return xgb.train(XGB_PARAMS, dt, num_boost_round=rounds), rounds, None
+            return xgb.train(P, dt, num_boost_round=rounds), rounds, None
         ev = {}
-        m = xgb.train({**XGB_PARAMS, "eval_metric": "rmse"}, dt, num_boost_round=MAX_ROUNDS, evals=[(xgb.DMatrix(Xv, yv), "inner")],
+        m = xgb.train({**P, "eval_metric": "rmse"}, dt, num_boost_round=MAX_ROUNDS, evals=[(xgb.DMatrix(Xv, yv), "inner")],
                       early_stopping_rounds=EARLY_STOP, evals_result=ev, verbose_eval=False)
         return m, m.best_iteration + 1, [r ** 2 for r in ev["inner"]["rmse"]]
     if lib == "cat":
         from catboost import CatBoostRegressor
         if rounds:
-            return CatBoostRegressor(iterations=rounds, **CAT_PARAMS).fit(Xt, yt), rounds, None
-        m = CatBoostRegressor(iterations=MAX_ROUNDS, od_type="Iter", od_wait=EARLY_STOP, use_best_model=True, **CAT_PARAMS)
+            return CatBoostRegressor(iterations=rounds, **P).fit(Xt, yt), rounds, None
+        m = CatBoostRegressor(iterations=MAX_ROUNDS, od_type="Iter", od_wait=EARLY_STOP, use_best_model=True, **P)
         m.fit(Xt, yt, eval_set=(Xv, yv))
         return m, m.get_best_iteration() + 1, [r ** 2 for r in m.get_evals_result()["validation"]["RMSE"]]
     raise ValueError(lib)
@@ -595,17 +607,19 @@ def _predict(lib, m, X, n):
     return m.predict(X)
 
 
-def fit_boost(tr, va, inner, set_name, lib="lgb"):
+def fit_boost(tr, va, inner, set_name, lib="lgb", params=None):
+    """Early stopping on the inner fold (s2 from its residuals), then the refit on the 4 outer-train
+    folds with round(1.2 x best iteration) rounds. `params` updates the library defaults (tuned models)."""
     cols = set_columns(set_name, tr)
     it, iv = tr[~inner], tr[inner]
     t0 = time.time()
     p_in = Prep(cols).fit(it)
-    m, best, curve = _boost(lib, p_in(it), np.log(it["y"].to_numpy()), p_in(iv), np.log(iv["y"].to_numpy()))
+    m, best, curve = _boost(lib, p_in(it), np.log(it["y"].to_numpy()), p_in(iv), np.log(iv["y"].to_numpy()), params=params)
     s2 = stock_s2(np.log(iv["y"]), _predict(lib, m, p_in(iv), best), iv["stock_id"])
     t1 = time.time()
     n = max(1, int(round(REFIT_FACTOR * best)))
     p_out = Prep(cols).fit(tr)
-    m, _, _ = _boost(lib, p_out(tr), np.log(tr["y"].to_numpy()), rounds=n)
+    m, _, _ = _boost(lib, p_out(tr), np.log(tr["y"].to_numpy()), rounds=n, params=params)
     mu = _predict(lib, m, p_out(va), n)
     info = {"best_iter": int(best), "refit_rounds": n, "inner_seconds": round(t1 - t0, 2),
             "refit_seconds": round(time.time() - t1, 2), "n_features": len(cols) + 1, "curve": [float(c) for c in curve]}
@@ -682,6 +696,203 @@ MODELS = {
 }
 
 
+def _fit_tuned(lib):
+    """<lib>_tuned: fit_boost with the best configuration of evaluation/tuning."""
+    def fit(tr, va, inner, set_name):
+        from src import evaluation
+        return fit_boost(tr, va, inner, set_name, lib=lib, params=evaluation.tuned_params(lib))
+    return fit
+
+
+MODELS.update({f"{k}_tuned": _fit_tuned(k) for k in ("lgb", "xgb", "cat")})
+
+
+# ----------------------------------------------------------------------------------------------
+# Diagnostics for the model notebooks: refits on one fold's training rows (cached when slow)
+# ----------------------------------------------------------------------------------------------
+DIAG_DIR = MODEL_DIR.parent / "diag"
+
+
+def har_coefficients():
+    """HAR in levels: the coefficients of each fold's fit (intercept, RV(600), RV(300), RV(150))."""
+    rows = []
+    for k in range(N_FOLDS):
+        tr, _, _ = fold_frames(k, "A")
+        b = ols(tr[HAR_COLS].to_numpy(float), tr["y"].to_numpy()).coef
+        rows.append(pd.Series(b, index=["intercept"] + HAR_COLS, name=k))
+    return pd.DataFrame(rows).rename_axis("fold")
+
+
+def har_fe_fit(k=0):
+    """HAR-FE on fold k's training rows: (stock intercepts alpha_i, slopes on the log RVs)."""
+    tr, _, _ = fold_frames(k, "A")
+    stocks = np.sort(tr["stock_id"].unique())
+    D = (tr["stock_id"].to_numpy()[:, None] == stocks[None, :]).astype(float)
+    beta = np.linalg.lstsq(np.column_stack([D, log_har(tr)]), np.log(tr["y"].to_numpy()), rcond=None)[0]
+    return pd.Series(beta[:len(stocks)], index=pd.Index(stocks, name="stock_id"), name="alpha"), \
+        pd.Series(beta[len(stocks):], index=HAR_COLS, name="slope")
+
+
+def ols_inference(set_name, k=0):
+    """OLS with stock fixed effects on fold k's training rows: standardized coefficients (per one
+    within-stock standard deviation of the feature), standard errors clustered by time_id and
+    i.i.d. ones, and the condition number of the standardized within design."""
+    tr, _, _ = fold_frames(k, set_name)
+    m = LinearFit("ols", set_columns(set_name, tr, linear=True)).fit(tr)
+    sid = tr["stock_id"].to_numpy()
+    Z = m.within_.z(m.prep_(tr).to_numpy(), sid)
+    t = np.log(tr["y"].to_numpy()) - m.within_.tbar_.reindex(sid).to_numpy()
+    b = m.path_[0][1]
+    e = t - Z @ b
+    n, p, g = len(t), len(b) + len(np.unique(sid)), tr["time_id"].nunique()
+    A = np.linalg.inv(Z.T @ Z)
+    U = pd.DataFrame(Z * e[:, None]).groupby(tr["time_id"].to_numpy()).sum().to_numpy()
+    V = g / (g - 1) * (n - 1) / (n - p) * A @ (U.T @ U) @ A
+    se_iid = np.sqrt(np.diag(A) * (e @ e) / (n - p))
+    se = np.sqrt(np.diag(V))
+    out = pd.DataFrame({"group": m.groups, "coef": b, "se_clustered": se, "t_clustered": b / se,
+                        "se_iid": se_iid, "se_ratio": se / se_iid}, index=pd.Index(m.cols, name="feature"))
+    return out, float(np.linalg.cond(Z))
+
+
+def tree_refit(set_name, k=0):
+    """The fold-k decision tree at the depth chosen in CV, refit on fold k's training rows: (tree, columns)."""
+    from sklearn.tree import DecisionTreeRegressor
+    tr, _, _ = fold_frames(k, set_name)
+    p = Prep(set_columns(set_name, tr)).fit(tr)
+    X = p(tr)
+    depth = load_info("tree", set_name)[k]["depth"]
+    m = DecisionTreeRegressor(max_depth=depth, min_samples_leaf=DT_MIN_LEAF, random_state=0).fit(
+        X.to_numpy(), np.log(tr["y"].to_numpy()))
+    return m, list(X.columns)
+
+
+def rf_diagnostics(set_name, k=0):
+    """The fold-k random forest refit as in fit_rf: out-of-bag MSE of log y after each tree, impurity
+    importance, and the total number of leaves. Cached in cache/diag/."""
+    path = DIAG_DIR / f"rf__{set_name}__fold{k}.json"
+    if path.exists():
+        d = json.loads(path.read_text())
+        return pd.DataFrame(d["curve"]), pd.Series(d["importance"]), d["leaves"]
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.ensemble._forest import _generate_sample_indices, _get_n_samples_bootstrap
+    tr, _, _ = fold_frames(k, set_name)
+    p = Prep(set_columns(set_name, tr)).fit(tr)
+    X, logy = p(tr), np.log(tr["y"].to_numpy())
+    m = RandomForestRegressor(**RF_PARAMS).fit(X.to_numpy(), logy)
+    Xa = X.to_numpy(np.float32)
+    n = len(Xa)
+    nb = _get_n_samples_bootstrap(n, m.max_samples)
+    s, c, curve = np.zeros(n), np.zeros(n), []
+    for j, est in enumerate(m.estimators_):
+        oob = np.ones(n, bool)
+        oob[_generate_sample_indices(est.random_state, n, nb)] = False
+        s[oob] += est.predict(Xa[oob])
+        c[oob] += 1
+        have = c > 0
+        curve.append({"trees": j + 1, "oob_mse": float(np.mean((logy[have] - s[have] / c[have]) ** 2)),
+                      "covered": float(have.mean())})
+    imp = pd.Series(m.feature_importances_, index=X.columns)
+    leaves = int(sum(e.get_n_leaves() for e in m.estimators_))
+    DIAG_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"curve": curve, "importance": imp.to_dict(), "leaves": leaves}))
+    return pd.DataFrame(curve), imp, leaves
+
+
+def booster_size(model, set_name, k=0):
+    """(trees, leaves) of the fold-k refit booster."""
+    lib = model.split("_")[0]
+    m = load_booster(model, set_name, k, lib)
+    if lib == "lgb":
+        t = m.dump_model()["tree_info"]
+        return len(t), int(sum(x["num_leaves"] for x in t))
+    if lib == "xgb":
+        d = m.trees_to_dataframe()
+        return int(d["Tree"].nunique()), int((d["Feature"] == "Leaf").sum())
+    return int(m.tree_count_), int(m.tree_count_ * 2 ** int(m.get_all_params()["depth"]))
+
+
+def n_parameters(model, set_name, k=0):
+    """Number of fitted values of the mean forecast in fold k: coefficients and stock intercepts
+    (linear), leaf values (trees), weights and biases (MLP, all seeds). The per-stock s2 is not counted."""
+    info = load_info(model, set_name)[k]
+    n_stocks = int(load_oof(model, set_name)["stock_id"].nunique())
+    base = model.replace("_tuned", "")
+    if base == "naive":
+        return 0
+    if base in ("har", "har_log"):
+        return 1 + len(HAR_COLS)
+    if base == "har_fe":
+        return n_stocks + len(HAR_COLS)
+    if base in LINEAR:
+        return int(info["nonzero"]) + n_stocks
+    if base == "tree":
+        return int(info["leaves"])
+    if base == "rf":
+        return rf_diagnostics(set_name, k)[2]
+    if base in BOOST_PARAMS:
+        return booster_size(model, set_name, k)[1]
+    if base == "mlp":
+        return int(info["n_parameters"]) * len(info["seeds"])
+    raise ValueError(model)
+
+
+def data_table(model, sets=None):
+    """Data section of a model notebook: per set, the inputs the model sees, its target, the stock level
+    and the rows of outer fold 0 (outer-train, inner fit, inner fold, validation)."""
+    from src.params import BENCHMARKS
+    base = model.replace("_tuned", "")
+    sets = sets or (("A",) if base in BENCHMARKS else GRID_SETS)
+    rows = {}
+    for s in sets:
+        tr, va, inner = fold_frames(0, s)
+        if base in BENCHMARKS:
+            n = 1 if base == "naive" else len(HAR_COLS)
+            level = "fixed effects" if base == "har_fe" else "none"
+        elif base in LINEAR:
+            n = len([c for c in set_columns(s, tr, linear=True) if c not in ABSORBED])
+            level = "fixed effects (within)"
+        else:
+            n = len(set_columns(s, tr, linear=base == "mlp")) + 1
+            level = "stock_rvbar (1 input)"
+        target = {"naive": "none (no fit)", "har": "y", "wls": "y, weights 1/y^2"}.get(base, "log y")
+        rows[s] = {"inputs": n, "target": target, "stock level": level, "outer-train rows": len(tr),
+                   "inner-fit rows": int((~inner).sum()), "inner-fold rows": int(inner.sum()), "validation rows": len(va)}
+    return pd.DataFrame(rows).T
+
+
+def cost_table(model, sets=GRID_SETS):
+    """Cost section: fit time per fold (seconds, mean and max over the 5 folds), iterations or
+    epochs (mean over folds), and the number of fitted values in fold 0."""
+    rows = {}
+    for s in sets:
+        if not oof_path(model, s).exists():
+            continue
+        info = load_info(model, s)
+        r = {"seconds per fold (mean)": round(float(np.mean([i["seconds"] for i in info])), 1),
+             "seconds per fold (max)": round(float(np.max([i["seconds"] for i in info])), 1)}
+        if "best_iter" in info[0]:
+            r["inner best iteration"] = round(float(np.mean([i["best_iter"] for i in info])))
+            r["refit rounds"] = round(float(np.mean([i["refit_rounds"] for i in info])))
+        if "seeds" in info[0]:
+            r["inner best epoch"] = round(float(np.mean([x["best_epoch"] for i in info for x in i["seeds"]])), 1)
+            r["refit epochs"] = round(float(np.mean([x["refit_epochs"] for i in info for x in i["seeds"]])), 1)
+        if "depth" in info[0]:
+            r["depth"] = "/".join(str(i["depth"]) for i in info)
+        if "lambda" in info[0]:
+            r["lambdas on the path"] = N_LAMBDAS * (len(ENET_L1_RATIOS) if model == "enet" else 1)
+        r["fitted values (fold 0)"] = n_parameters(model, s)
+        rows[s if not model.endswith("_tuned") else f"{s}, tuned"] = r
+    out = pd.DataFrame(rows).T
+    for c in out.columns:
+        if c != "depth":
+            out[c] = pd.to_numeric(out[c])
+            if (out[c] % 1 == 0).all():
+                out[c] = out[c].astype(int)
+    return out
+
+
+
 if __name__ == "__main__":
     # python -m src.models <model> [<model> ...] --sets A B C [--force]
     import argparse
@@ -689,9 +900,10 @@ if __name__ == "__main__":
     ap.add_argument("models", nargs="+")
     ap.add_argument("--sets", nargs="+", default=["A", "B", "C"])
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--scheme", default="random")
     a = ap.parse_args()
     for s in a.sets:
         for name in a.models:
             t = time.time()
-            fit_cv(name, s, force=a.force)
+            fit_cv(name, s, force=a.force, scheme=a.scheme)
             print(f"done {name} {s} in {time.time() - t:.0f} s", flush=True)

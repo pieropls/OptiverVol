@@ -79,6 +79,41 @@ DT_MIN_LEAF = 100
 MLP_PARAMS = dict(hidden=(256, 128, 64), dropout=0.1, lr=1e-3, weight_decay=1e-5, batch=2048,
                   max_epochs=100, patience=10, seeds=(1, 2, 3), threads=4)
 
+# ----------------------------------------------------------------------------------------------
+# Tuning (evaluation/tuning): set C, fit on folds 0-2, early stopping on fold 3, objective = RMSPE
+# (back-transformed, s2 from fold 3) on fold 4. Equal budget of 40 trials per method for the boosters
+# (grid, random, TPE); 20 random trials for the MLP. Spaces: (kind, low, high) with kind float,
+# log (log-uniform), int, int_log, or ("choice", values).
+# ----------------------------------------------------------------------------------------------
+TUNE_TRIALS = 40
+MLP_TUNE_TRIALS = 20
+TUNE_SEED = 20261209
+TUNE_SPACE = {
+    "lgb": {"learning_rate": ("log", 0.02, 0.3), "num_leaves": ("int_log", 7, 255),
+            "min_data_in_leaf": ("int_log", 10, 1000), "feature_fraction": ("float", 0.4, 1.0),
+            "bagging_fraction": ("float", 0.4, 1.0), "lambda_l2": ("log", 1e-3, 100.0)},
+    "xgb": {"eta": ("log", 0.02, 0.3), "max_depth": ("int", 3, 10), "min_child_weight": ("log", 0.1, 1000.0),
+            "subsample": ("float", 0.4, 1.0), "colsample_bytree": ("float", 0.4, 1.0), "lambda": ("log", 1e-3, 100.0)},
+    "cat": {"learning_rate": ("log", 0.02, 0.3), "depth": ("int", 4, 8), "l2_leaf_reg": ("log", 0.1, 100.0),
+            "random_strength": ("log", 0.01, 10.0)},
+    "mlp": {"lr": ("log", 1e-4, 3e-3), "weight_decay": ("log", 1e-7, 1e-3), "dropout": ("float", 0.0, 0.3),
+            "width": ("choice", (64, 128, 256, 512)), "depth": ("int", 1, 4), "batch": ("choice", (512, 1024, 2048, 4096))},
+}
+# Grids: exactly 40 points over the three parameters that usually matter most (step size, tree size,
+# leaf regularization); the other parameters stay at their defaults.
+TUNE_GRID = {
+    "lgb": {"learning_rate": (0.02, 0.05, 0.1, 0.2), "num_leaves": (15, 31, 63, 127, 255), "min_data_in_leaf": (30, 300)},
+    "xgb": {"eta": (0.02, 0.05, 0.1, 0.2), "max_depth": (3, 4, 6, 8, 10), "min_child_weight": (1.0, 100.0)},
+    "cat": {"learning_rate": (0.02, 0.05, 0.1, 0.2), "depth": (4, 5, 6, 7, 8), "l2_leaf_reg": (1.0, 10.0)},
+}
+
+# Training size (evaluation/training_size): share of each outer fold's training time_ids
+TRAIN_FRACTIONS = (0.005, 0.01, 0.02, 0.05, 0.10, 0.25, 0.50, 1.0)
+
+# Robustness (evaluation/robustness): purge at the block boundaries, KNN exclusion radii
+PURGE = 10
+KNN_EXCLUDE = (10, 50, 200)
+
 # Linear family: penalty grids (features standardized on the training rows)
 N_LAMBDAS = 40
 ENET_L1_RATIOS = (0.1, 0.5, 0.9)
@@ -131,6 +166,29 @@ SETS = {
     **{f"B_{t}": _B + [t] for t in SETC_TOOLS},            # features/C ablation
 }
 GRID_SETS = ("A", "B", "C")
+
+# Models of the comparison grid: key -> (display name, family, notebook folder). Benchmarks are fitted
+# on A only; every other model on A, B and C; "<key>_tuned" (evaluation/tuning) on C only.
+MODEL_LIST = {
+    "naive": ("Naive", "benchmark", "models/naive"),
+    "har": ("HAR", "benchmark", "models/har/levels"),
+    "har_log": ("HAR-log", "benchmark", "models/har/log_backtransform"),
+    "har_fe": ("HAR-FE", "benchmark", "models/har/fe"),
+    "ols": ("OLS", "linear", "models/ols"),
+    "wls": ("WLS (levels)", "linear", "models/wls"),
+    "ridge": ("Ridge", "linear", "models/regularization/ridge"),
+    "lasso": ("Lasso", "linear", "models/regularization/lasso"),
+    "enet": ("Elastic net", "linear", "models/regularization/elastic_net"),
+    "glasso": ("Group lasso", "linear", "models/regularization/group_lasso"),
+    "tree": ("Decision tree", "trees", "models/trees/decision_tree"),
+    "rf": ("Random forest", "trees", "models/trees/random_forest"),
+    "xgb": ("XGBoost", "trees", "models/trees/xgboost"),
+    "lgb": ("LightGBM", "trees", "models/trees/lightgbm"),
+    "cat": ("CatBoost", "trees", "models/trees/catboost"),
+    "mlp": ("MLP", "neural", "models/neural/mlp"),
+}
+BENCHMARKS = ("naive", "har", "har_log", "har_fe")
+TUNED = ("lgb", "xgb", "cat", "mlp")                     # tuned on C in evaluation/tuning
 
 # Model transforms (applied in models.py)
 LOG_COLS = names("vol", VOL_FEATS) + names("book", ["spread", "gap"])

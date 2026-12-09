@@ -27,3 +27,623 @@ def write_submission(model, set_name, folder):
                         "target": pred["yhat_rmspe"].to_numpy()})
     sub.to_csv(f"{folder}/submission.csv", index=False)
     return sub
+
+
+# ----------------------------------------------------------------------------------------------
+# Set C ablation (features/C)
+# ----------------------------------------------------------------------------------------------
+ABLATION = [("B", "B"), ("B_means", "B + market means"), ("B_clusters", "B + clusters"),
+            ("B_pca", "B + PCA"), ("B_knn", "B + KNN"), ("C", "B + all (= C)")]
+
+
+def ablation_c(model_names=("ols", "lgb")):
+    """Each set C tool added to B on its own, then all of them: scores and DM t vs B (both metrics).
+    Writes results/ablation_C.csv. OOF files: python -m src.models ols lgb --sets B B_means ... C."""
+    from src import models, stats
+    from src.params import RESULTS_DIR
+    rows = []
+    for m in model_names:
+        base = models.fit_cv(m, "B")
+        for s, label in ABLATION:
+            oof = models.fit_cv(m, s)
+            sc = stats.scores(oof)
+            r = {"model": m, "set": s, "line": label, "rmspe": sc["rmspe"], "qlike": sc["qlike"]}
+            for metric in stats.METRICS:
+                r[f"dm_t_vs_B_{metric}"] = np.nan if s == "B" else stats.dm(oof, base, metric)["t"]
+            rows.append(r)
+    out = pd.DataFrame(rows)
+    out.to_csv(RESULTS_DIR / "ablation_C.csv", index=False)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# Tuning (evaluation/tuning)
+# ----------------------------------------------------------------------------------------------
+# Nested split on set C, so that no fold plays two roles inside tuning: fit on folds 0-2, early
+# stopping on fold 3 (and s2 from its residuals), objective = back-transformed RMSPE on fold 4.
+# Set C is the one fitted on folds 0-3 (outer fold 4's training time_ids), which never sees fold 4.
+TUNE_DIR = CACHE_DIR / "tuning"
+METHODS = ("grid", "random", "tpe")
+
+
+def tuning_frames():
+    """(fit rows: folds 0-2, stop rows: fold 3, objective rows: fold 4), set C."""
+    from src import models
+    tr, va, _ = models.fold_frames(4, "C")
+    fit = tr[tr["fold"].isin([0, 1, 2])].reset_index(drop=True)
+    stop = tr[tr["fold"] == 3].reset_index(drop=True)
+    return fit, stop, va
+
+
+def tuning_objective(stop, va, mu_stop, mu_va):
+    """RMSPE on the objective fold of exp(mu - 1.5 s2), s2 per stock from the stop fold."""
+    from src import models, stats
+    s2 = models.stock_s2(np.log(stop["y"]), mu_stop, stop["stock_id"])
+    return stats.rmspe(va["y"], models.back_transform(mu_va, models.s2_for(s2, va["stock_id"]), "rmspe"))
+
+
+def suggest(trial, space):
+    """Draw one configuration from a TUNE_SPACE entry with an Optuna trial."""
+    out = {}
+    for name, spec in space.items():
+        kind = spec[0]
+        if kind == "choice":
+            out[name] = trial.suggest_categorical(name, list(spec[1]))
+        elif kind in ("int", "int_log"):
+            out[name] = trial.suggest_int(name, spec[1], spec[2], log=kind == "int_log")
+        else:
+            out[name] = trial.suggest_float(name, spec[1], spec[2], log=kind == "log")
+    return out
+
+
+class BoostObjective:
+    """One booster on the nested split: params -> (objective, best iteration)."""
+
+    def __init__(self, lib):
+        from src import models
+        self.lib = lib
+        fit, self.stop, self.va = tuning_frames()
+        p = models.Prep(models.set_columns("C", fit)).fit(fit)
+        self.X = p(fit), p(self.stop), p(self.va)
+        self.y = np.log(fit["y"].to_numpy()), np.log(self.stop["y"].to_numpy())
+
+    def __call__(self, params):
+        from src import models
+        Xf, Xs, Xv = self.X
+        m, best, _ = models._boost(self.lib, Xf, self.y[0], Xs, self.y[1], params=params)
+        mu_s, mu_v = (models._predict(self.lib, m, X, best) for X in (Xs, Xv))
+        return tuning_objective(self.stop, self.va, mu_s, mu_v), int(best)
+
+
+def run_study(name, objective, method, n_trials, space, grid=None, defaults=None):
+    """Run one search (grid / random / tpe) and log every trial to cache/tuning/<name>__<method>.csv.
+
+    objective(params) -> (value, best iteration or epoch). A finished log is reused.
+    """
+    import json
+    import time
+    import optuna
+    from src.params import TUNE_SEED
+    TUNE_DIR.mkdir(parents=True, exist_ok=True)
+    path = TUNE_DIR / f"{name}__{method}.csv"
+    if path.exists() and len(pd.read_csv(path)) >= n_trials:
+        return pd.read_csv(path)
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    rows = []
+    if method == "default":
+        t0 = time.time()
+        value, best = objective({})
+        rows.append({"trial": 0, "objective": value, "best_iter": best, "seconds": time.time() - t0, "params": json.dumps(defaults or {})})
+        pd.DataFrame(rows).assign(model=name, method=method).to_csv(path, index=False)
+        return pd.read_csv(path)
+    sampler = {"grid": lambda: optuna.samplers.GridSampler({k: list(v) for k, v in grid.items()}, seed=TUNE_SEED),
+               "random": lambda: optuna.samplers.RandomSampler(seed=TUNE_SEED),
+               "tpe": lambda: optuna.samplers.TPESampler(seed=TUNE_SEED)}[method]()
+    study = optuna.create_study(direction="minimize", sampler=sampler)
+
+    def f(trial):
+        params = ({k: trial.suggest_categorical(k, list(v)) for k, v in grid.items()} if method == "grid"
+                  else suggest(trial, space))
+        t0 = time.time()
+        value, best = objective(params)
+        rows.append({"trial": trial.number, "objective": value, "best_iter": best, "seconds": time.time() - t0,
+                     "params": json.dumps(params)})
+        pd.DataFrame(rows).assign(model=name, method=method).to_csv(path, index=False)
+        print(f"{name} {method} trial {trial.number}: {value:.5f} ({rows[-1]['seconds']:.0f} s, best {best}) {params}", flush=True)
+        return value
+    study.optimize(f, n_trials=n_trials)
+    return pd.read_csv(path)
+
+
+def tune_booster(lib, methods=METHODS):
+    """Default configuration, then grid, random and TPE at TUNE_TRIALS trials each, on the nested split."""
+    from src.params import TUNE_TRIALS, TUNE_SPACE, TUNE_GRID
+    objective = BoostObjective(lib)
+    run_study(lib, objective, "default", 1, None)
+    for method in methods:
+        run_study(lib, objective, method, TUNE_TRIALS, TUNE_SPACE[lib], TUNE_GRID.get(lib))
+
+
+def tuning_summary():
+    """results/tuning_trials.csv (every trial) and results/tuning_best.csv (best per model and method,
+    with total wall-clock). Returns (trials, best)."""
+    from src.params import RESULTS_DIR
+    trials = pd.concat([pd.read_csv(p) for p in sorted(TUNE_DIR.glob("*.csv"))], ignore_index=True)
+    trials = trials[["model", "method", "trial", "objective", "best_iter", "seconds", "params"]]
+    trials.to_csv(RESULTS_DIR / "tuning_trials.csv", index=False)
+    g = trials.groupby(["model", "method"])
+    best = trials.loc[g["objective"].idxmin()].set_index(["model", "method"])
+    best = best.assign(trials=g.size(), wall_clock_min=g["seconds"].sum() / 60).reset_index()
+    best = best[["model", "method", "trials", "objective", "trial", "best_iter", "wall_clock_min", "params"]]
+    best.to_csv(RESULTS_DIR / "tuning_best.csv", index=False)
+    return trials, best
+
+
+def tuned_params(model):
+    """Best configuration of `model` over the search methods (results/tuning_best.csv)."""
+    import json
+    from src.params import RESULTS_DIR
+    best = pd.read_csv(RESULTS_DIR / "tuning_best.csv")
+    best = best[(best["model"] == model) & (best["method"] != "default")]
+    return json.loads(best.loc[best["objective"].idxmin(), "params"])
+
+
+def tuning_importance(model, seed=0):
+    """fANOVA importance of each parameter, from the random and TPE trials of `model`."""
+    import json
+    import optuna
+    from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
+    from src.params import TUNE_SPACE
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    dist = {}
+    for k, spec in TUNE_SPACE[model].items():
+        if spec[0] == "choice":
+            dist[k] = CategoricalDistribution(list(spec[1]))
+        elif spec[0] in ("int", "int_log"):
+            dist[k] = IntDistribution(spec[1], spec[2], log=spec[0] == "int_log")
+        else:
+            dist[k] = FloatDistribution(spec[1], spec[2], log=spec[0] == "log")
+    trials = pd.read_csv(TUNE_DIR / f"{model}__random.csv")
+    tpe = TUNE_DIR / f"{model}__tpe.csv"
+    if tpe.exists():
+        trials = pd.concat([trials, pd.read_csv(tpe)])
+    study = optuna.create_study(direction="minimize")
+    for _, t in trials.iterrows():
+        study.add_trial(optuna.trial.create_trial(params=json.loads(t["params"]), distributions=dist, value=t["objective"]))
+    ev = optuna.importance.FanovaImportanceEvaluator(seed=seed)
+    return pd.Series(optuna.importance.get_param_importances(study, evaluator=ev)).rename("fANOVA importance")
+
+
+# ----------------------------------------------------------------------------------------------
+# Training size (evaluation/training_size)
+# ----------------------------------------------------------------------------------------------
+# Set C. Each outer fold's training time_ids are subsampled fold by fold (so the inner fold shrinks
+# in the same proportion) with one fixed permutation of the time_ids: smaller samples are subsets of
+# larger ones. Penalties, early stopping and s2 are chosen inside the subsample; scores use the full
+# validation fold. Set C itself is fitted on all outer-train windows (it uses no target).
+SIZE_DIR = CACHE_DIR / "oof" / "size"
+SIZE_MODELS = ("ols", "ridge", "lasso", "enet", "lgb", "mlp")
+
+
+def subsample(tr, inner, frac, seed=None):
+    """Keep round(frac x n) time_ids of each training fold (at least 1); if a stock is then missing
+    from a fold, add that fold's next time_ids (same permutation) until every stock appears.
+    Returns (rows, inner mask)."""
+    from src.params import SEED
+    if frac >= 1:
+        return tr, inner
+    ids = np.sort(tr["time_id"].unique())
+    rank = pd.Series(np.random.default_rng(SEED if seed is None else seed).permutation(len(ids)), index=ids)
+    stocks = set(tr["stock_id"])
+    keep = []
+    for f, g in tr.groupby("fold"):
+        order = rank.reindex(g["time_id"].unique()).sort_values().index.to_numpy()
+        n = max(1, int(round(frac * len(order))))
+        chosen = list(order[:n])
+        have = set(g.loc[g["time_id"].isin(chosen), "stock_id"])
+        for t in order[n:]:
+            if have >= stocks:
+                break
+            new = set(g.loc[g["time_id"] == t, "stock_id"])
+            if new - have:
+                chosen.append(t)
+                have |= new
+        keep += chosen
+    m = tr["time_id"].isin(keep).to_numpy()
+    return tr[m].reset_index(drop=True), inner[m]
+
+
+def size_path(model, frac):
+    return SIZE_DIR / f"{model}__C__{frac:g}.parquet"
+
+
+def size_run(model, frac, force=False):
+    """Out-of-fold predictions of `model` on set C trained on a share `frac` of each fold's training windows."""
+    import json
+    import time
+    from src import models
+    path = size_path(model, frac)
+    if path.exists() and not force:
+        return pd.read_parquet(path)
+    fit = models._fit_function(model)
+    parts, info = [], []
+    for k in range(models.N_FOLDS):
+        tr, va, inner = models.fold_frames(k, "C")
+        tr, inner = subsample(tr, inner, frac)
+        t0 = time.time()
+        out = fit(tr, va, inner, "C")
+        parts.append(models.make_oof(va, out.get("mu"), out.get("s2"), out.get("yhat")))
+        short = {a: b for a, b in out.get("info", {}).items() if a not in ("curve", "seeds")}
+        if "seeds" in out.get("info", {}):
+            short["best_epochs"] = [x["best_epoch"] for x in out["info"]["seeds"]]
+        info.append({"fold": k, "seconds": round(time.time() - t0, 2), "train_time_ids": int(tr["time_id"].nunique()),
+                     "train_rows": len(tr), "inner_time_ids": int(tr.loc[inner, "time_id"].nunique()), **short})
+        print(f"size {model} {frac:g} fold {k}: {info[-1]}", flush=True)
+    SIZE_DIR.mkdir(parents=True, exist_ok=True)
+    oof = pd.concat(parts, ignore_index=True)
+    oof.to_parquet(path, index=False)
+    path.with_suffix(".json").write_text(json.dumps(info, default=float))
+    return oof
+
+
+def training_size_table():
+    """results/training_size.csv: one row per (model, fraction) with the pooled scores, the mean number
+    of training windows and time_ids per fold, and the DM t against OLS at the same fraction."""
+    import json
+    from src import stats
+    from src.params import TRAIN_FRACTIONS, RESULTS_DIR
+    rows = []
+    for frac in TRAIN_FRACTIONS:
+        if not size_path("ols", frac).exists():
+            continue
+        ols = pd.read_parquet(size_path("ols", frac))
+        for m in SIZE_MODELS:
+            if not size_path(m, frac).exists():
+                continue
+            oof = pd.read_parquet(size_path(m, frac))
+            info = json.loads(size_path(m, frac).with_suffix(".json").read_text())
+            r = {"model": m, "fraction": frac, "train_time_ids": np.mean([i["train_time_ids"] for i in info]),
+                 "train_rows": np.mean([i["train_rows"] for i in info]), **stats.scores(oof),
+                 "seconds_per_fold": np.mean([i["seconds"] for i in info])}
+            for metric in stats.METRICS:
+                r[f"dm_t_vs_ols_{metric}"] = np.nan if m == "ols" else stats.dm(oof, ols, metric)["t"]
+            rows.append(r)
+    out = pd.DataFrame(rows)
+    out.to_csv(RESULTS_DIR / "training_size.csv", index=False)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# Interpretability (evaluation/interpretability)
+# ----------------------------------------------------------------------------------------------
+# TreeSHAP on the boosters refit in each fold (cache/models/), on validation rows; permutation
+# importance by group for OLS, LightGBM and the MLP on C (RMSPE increase, s2 fixed at the model's).
+SHAP_GROUPS = ("A", "vol_other", "book_L1", "L2", "trade", "mkt", "stock", "stock level")
+
+
+def feature_group(col):
+    from src import models
+    return "stock level" if col == "stock_rvbar" else models.group_of(col)
+
+
+def shap_fold(model, set_name, k, n_rows=10_000, n_inter=1_000, seed=0):
+    """SHAP values of the fold-k booster on n_rows validation rows (DataFrame, one column per feature),
+    the design matrix, and the mean |interaction| matrix on the first n_inter of those rows."""
+    from src import models
+    tr, va, _ = models.fold_frames(k, set_name)
+    p = models.Prep(models.set_columns(set_name, tr)).fit(tr)
+    X = p(va).sample(n_rows, random_state=seed + k)
+    m = models.load_booster(model, set_name, k)
+    if model.startswith("lgb"):
+        import shap
+        phi = m.predict(X, pred_contrib=True)[:, :-1]
+        inter = shap.TreeExplainer(m).shap_interaction_values(X.iloc[:n_inter])
+    else:
+        from catboost import Pool
+        phi = m.get_feature_importance(Pool(X), type="ShapValues")[:, :-1]
+        inter = m.get_feature_importance(Pool(X.iloc[:n_inter]), type="ShapInteractionValues")[:, :-1, :-1]
+    return pd.DataFrame(phi, columns=X.columns, index=X.index), X, np.abs(inter).mean(axis=0)
+
+
+def shap_study(runs=(("lgb", "B"), ("lgb", "C"), ("cat", "B"), ("cat", "C")), n_rows=10_000, n_inter=1_000):
+    """results/shap_importance.csv (mean |SHAP| by feature and by group, pooled over folds) and
+    results/shap_interactions.csv (share of the mean |SHAP interaction| off the diagonal); the per-row
+    SHAP values of vol_rv_* are cached for the dependence plots (cache/shap/)."""
+    from src import models
+    from src.params import RESULTS_DIR, N_FOLDS
+    out_dir = CACHE_DIR / "shap"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    imp, inter_rows = [], []
+    for model, s in runs:
+        phis, Xs, inters = [], [], []
+        for k in range(N_FOLDS):
+            phi, X, inter = shap_fold(model, s, k, n_rows, n_inter)
+            phis.append(phi)
+            Xs.append(X)
+            inters.append(inter)
+            print(f"shap {model} {s} fold {k}", flush=True)
+        phi, X = pd.concat(phis), pd.concat(Xs)
+        groups = pd.Series({c: feature_group(c) for c in phi.columns})
+        for c in phi.columns:
+            imp.append({"model": model, "set": s, "level": "feature", "name": c, "group": groups[c],
+                        "mean_abs_shap": float(phi[c].abs().mean())})
+        for g in dict.fromkeys(groups):
+            imp.append({"model": model, "set": s, "level": "group", "name": g, "group": g,
+                        "mean_abs_shap": float(phi[groups.index[groups == g]].sum(axis=1).abs().mean())})
+        I = np.mean(inters, axis=0)
+        inter_rows.append({"model": model, "set": s, "interaction_share": float((I.sum() - np.trace(I)) / I.sum()),
+                           "rows": n_inter * N_FOLDS})
+        pd.concat([phi[[c for c in phi.columns if c.startswith("vol_rv_")]].add_prefix("shap_"),
+                   X[[c for c in X.columns if c.startswith("vol_rv_")]]], axis=1).to_parquet(out_dir / f"{model}__{s}.parquet")
+        pd.DataFrame(I, index=phi.columns, columns=phi.columns).to_parquet(out_dir / f"{model}__{s}__interactions.parquet")
+    imp = pd.DataFrame(imp)
+    imp.to_csv(RESULTS_DIR / "shap_importance.csv", index=False)
+    pd.DataFrame(inter_rows).to_csv(RESULTS_DIR / "shap_interactions.csv", index=False)
+    return imp
+
+
+def linear_slopes(set_name, k=None):
+    """OLS (stock fixed effects) slopes of log y on log RV(h), in log units, per fold (fold k's training rows)."""
+    from src import models
+    from src.params import N_FOLDS
+    rows = []
+    for f in range(N_FOLDS) if k is None else [k]:
+        tr, _, _ = models.fold_frames(f, set_name)
+        m = models.LinearFit("ols", models.set_columns(set_name, tr, linear=True)).fit(tr)
+        b = pd.Series(m.path_[0][1] / m.within_.sd_, index=m.cols)
+        rows.append(b[[c for c in m.cols if c.startswith("vol_rv_")]].rename(f))
+    return pd.DataFrame(rows)
+
+
+def ols_predictor(set_name, k, tr, va):
+    """(design matrix of va, predict(design, stock_id) -> mu) for OLS refit on fold k's training rows."""
+    from src import models
+    m = models.LinearFit("ols", models.set_columns(set_name, tr, linear=True)).fit(tr)
+    b = m.path_[0][1]
+    return m.prep_(va), lambda D, sid: m.within_.predict(m.within_.z(D.to_numpy(), sid), b, sid)
+
+
+def booster_predictor(model):
+    def make(set_name, k, tr, va):
+        from src import models
+        p = models.Prep(models.set_columns(set_name, tr)).fit(tr)
+        m = models.load_booster(model, set_name, k)
+        lib = model.split("_")[0]
+        return p(va), lambda D, sid: models._predict(lib, m, D, None) if lib != "lgb" else m.predict(D)
+    return make
+
+
+def permutation_groups(model, predictor, set_name="C", repeats=3, seed=0):
+    """RMSPE increase when the columns of one group are permuted jointly across the validation rows
+    (pooled over folds, mean over `repeats` permutations); s2 is the model's out-of-fold s2. The stock
+    level is the fixed effect (OLS: the stock ids of the intercepts are permuted) or stock_rvbar."""
+    from src import models, stats
+    from src.params import N_FOLDS
+    oof = models.load_oof(model, set_name)
+    rng = np.random.default_rng(seed)
+    se = {}
+    base_se = []
+    for k in range(N_FOLDS):
+        tr, va, _ = models.fold_frames(k, set_name)
+        D, predict = predictor(set_name, k, tr, va)
+        o = oof[oof["fold"] == k]
+        assert (o["time_id"].to_numpy() == va["time_id"].to_numpy()).all()
+        s2, y, sid = o["s2"].to_numpy(), va["y"].to_numpy(), va["stock_id"].to_numpy()
+
+        def sq(mu):
+            return stats.losses(y, models.back_transform(mu, s2, "rmspe"), "rmspe")
+        mu0 = predict(D, sid)
+        assert np.allclose(mu0, o["mu"].to_numpy(), atol=1e-6), "predictor does not reproduce the OOF mu"
+        base_se.append(sq(mu0))
+        groups = pd.Series({c: feature_group(c) for c in D.columns})
+        for g in list(dict.fromkeys(groups)) + (["stock level"] if "stock_rvbar" not in D.columns else []):
+            for r in range(repeats):
+                perm = rng.permutation(len(D))
+                if g == "stock level" and "stock_rvbar" not in D.columns:
+                    mu = predict(D, sid[perm])
+                else:
+                    Dp = D.copy()
+                    cols = groups.index[groups == g]
+                    Dp[cols] = D[cols].to_numpy()[perm]
+                    mu = predict(Dp, sid)
+                se.setdefault((g, r), []).append(sq(mu))
+    base = float(np.sqrt(np.concatenate(base_se).mean()))
+    rows = {}
+    for (g, r), parts in se.items():
+        rows.setdefault(g, []).append(float(np.sqrt(np.concatenate(parts).mean())) - base)
+    return pd.DataFrame([{"model": model, "set": set_name, "group": g, "rmspe_base": base,
+                          "rmspe_increase": np.mean(v), "rmspe_increase_sd": np.std(v)} for g, v in rows.items()])
+
+
+def save_permutation(table):
+    """Merge one model's rows into results/permutation_groups.csv."""
+    from src.params import RESULTS_DIR
+    path = RESULTS_DIR / "permutation_groups.csv"
+    old = pd.read_csv(path) if path.exists() else pd.DataFrame(columns=table.columns)
+    old = old[~old["model"].isin(table["model"].unique())]
+    out = pd.concat([old, table], ignore_index=True)
+    out.to_csv(path, index=False)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# Time order and robustness (evaluation/robustness)
+# ----------------------------------------------------------------------------------------------
+# The windows are shuffled, but prices are not: the real price level of a stock moves slowly, so
+# windows with similar real prices across the 112 stocks are close in calendar time. The recovered
+# order is used for evaluation only (blocked folds, neighbor exclusion), never as a feature, and it
+# is computed from the cross-validation windows only.
+ORDER_PATH = CACHE_DIR / "time_order.parquet"
+PRICES_PATH = CACHE_DIR / "real_prices.parquet"
+
+
+def real_prices(n_jobs=8):
+    """CV windows x stocks matrix of real prices R = 0.01 / smallest price gap (data.tick_scale)."""
+    from joblib import Parallel, delayed
+    if PRICES_PATH.exists():
+        return pd.read_parquet(PRICES_PATH)
+    w = data.load_windows()
+    cv_ids = np.sort(w.loc[w["fold"] >= 0, "time_id"].unique())
+
+    def one(s):
+        book = data.load_book(s)
+        return data.tick_scale(book[book["time_id"].isin(cv_ids)]).rename(s)
+    cols = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(one)(s) for s in data.stock_ids())
+    P = pd.concat(cols, axis=1).reindex(cv_ids)
+    P.columns = P.columns.astype(str)
+    P.to_parquet(PRICES_PATH)
+    return P
+
+
+def price_matrix():
+    """Standardized log real prices (CV windows x stocks), missing = 0."""
+    L = np.log(real_prices())
+    return ((L - L.mean()) / L.std(ddof=0)).fillna(0.0)
+
+
+ORDER_NEIGHBORS = (10, 15, 20, 25, 30, 40, 50)
+
+
+def time_order():
+    """time_id -> position: the windows sorted by a 1-D spectral embedding of the price matrix (the
+    Fiedler vector of the symmetrized k-nearest-neighbor graph, which follows the slow drift of prices).
+    k is the smallest in ORDER_NEIGHBORS whose graph is connected (no target, no score involved)."""
+    from scipy.sparse.csgraph import connected_components
+    from sklearn.manifold import SpectralEmbedding
+    from sklearn.neighbors import kneighbors_graph
+    if ORDER_PATH.exists():
+        return pd.read_parquet(ORDER_PATH).set_index("time_id")
+    Z = price_matrix()
+    X = Z.to_numpy()
+    k = next(k for k in ORDER_NEIGHBORS if connected_components(kneighbors_graph(X, k) + kneighbors_graph(X, k).T)[0] == 1)
+    emb = SpectralEmbedding(n_components=1, affinity="nearest_neighbors", n_neighbors=k, random_state=0).fit_transform(X)[:, 0]
+    pos = np.empty(len(emb), dtype=int)
+    pos[np.argsort(emb)] = np.arange(len(emb))
+    out = pd.DataFrame({"time_id": Z.index.to_numpy(), "position": pos, "embedding": emb, "n_neighbors": k})
+    out.to_parquet(ORDER_PATH, index=False)
+    return out.set_index("time_id")
+
+
+def order_checks(n_random=200, seed=0):
+    """Mean distance between consecutive windows (price matrix) and autocorrelation of the market RV
+    (mean log RV(600) over stocks) along the recovered order, against random orders."""
+    Z = price_matrix()
+    order = time_order()["position"].sort_values().index
+    feats = data.cv_frame()
+    mkt = np.log(feats["vol_rv_600"]).groupby(feats["time_id"]).mean()
+
+    def step(ids):
+        X = Z.loc[ids].to_numpy()
+        return float(np.linalg.norm(np.diff(X, axis=0), axis=1).mean())
+
+    def acf(ids, lag):
+        x = mkt.loc[ids].to_numpy()
+        return float(np.corrcoef(x[:-lag], x[lag:])[0, 1])
+    rng = np.random.default_rng(seed)
+    rand = [rng.permutation(order) for _ in range(n_random)]
+    rows = {"mean step in prices": (step(order), np.mean([step(r) for r in rand]), np.min([step(r) for r in rand]))}
+    for lag in (1, 5, 20, 100):
+        r = [acf(o, lag) for o in rand]
+        rows[f"ACF of market RV, lag {lag}"] = (acf(order, lag), np.mean(r), np.max(r))
+    return pd.DataFrame(rows, index=["recovered order", "random orders (mean)", "random orders (best)"]).T
+
+
+def blocks():
+    """time_id -> block 0..4: contiguous fifths of the recovered order."""
+    order = time_order()["position"].sort_values()
+    block = np.concatenate([np.full(len(c), b) for b, c in enumerate(np.array_split(np.arange(len(order)), 5))])
+    return pd.Series(block, index=order.index, name="block")
+
+
+def purged(k):
+    """time_ids dropped from training in blocked fold k: the PURGE windows on each side of block k and
+    of the inner block (k+1) mod 5 that are not in block k (or the inner block)."""
+    from src.params import PURGE, N_FOLDS
+    order = time_order()["position"]
+    b = blocks()
+    pos_of = order.reindex(b.index)
+    drop = set()
+    for blk in (k, (k + 1) % N_FOLDS):
+        p = pos_of[b == blk]
+        lo, hi = p.min(), p.max()
+        near = order[((order >= lo - PURGE) & (order < lo)) | ((order > hi) & (order <= hi + PURGE))].index
+        drop |= {t for t in near if b[t] not in (k, (k + 1) % N_FOLDS)}
+    return drop
+
+
+def blocked_frame(k):
+    """CV frame with fold = block of the recovered order, minus the windows purged for fold k."""
+    from src import models
+    df = models.cv_data().copy()
+    df["fold"] = blocks().reindex(df["time_id"]).to_numpy()
+    return df[~df["time_id"].isin(purged(k))].reset_index(drop=True)
+
+
+BLOCKED_RUNS = [("har", "A"), ("har_fe", "A"), ("ols", "A"), ("ols", "B"), ("ols", "C"), ("lgb", "A"),
+                ("lgb", "B"), ("lgb", "C"), ("cat", "C"), ("mlp", "C")]
+KNNX_RUNS = [("ols", "C"), ("lgb", "C")]
+
+
+def robustness_table():
+    """results/robustness.csv: (a) random vs blocked CV for BLOCKED_RUNS; (b) set C with neighbors within
+    h positions excluded, for KNNX_RUNS. DM t on RMSPE and QLIKE within each scheme."""
+    from src import models, stats
+    from src.params import RESULTS_DIR, KNN_EXCLUDE
+    rows = []
+    for scheme in ("random", "blocked"):
+        oofs = {k: models.load_oof(*k, scheme=scheme) for k in BLOCKED_RUNS if models.oof_path(*k, scheme).exists()}
+        for (m, s), o in oofs.items():
+            r = {"experiment": "blocked CV", "scheme": scheme, "model": m, "set": s, **stats.scores(o)}
+            for metric in stats.METRICS:
+                for name, ref in (("har", ("har", "A")), ("previous", (m, stats.PREVIOUS.get(s))), ("ols", ("ols", s))):
+                    if ref in oofs and ref != (m, s):
+                        r[f"dm_t_vs_{name}_{metric}"] = stats.dm(o, oofs[ref], metric)["t"]
+            rows.append(r)
+    for m, s in KNNX_RUNS:
+        full, base = models.load_oof(m, "C"), models.load_oof(m, "B")
+        for h in (0,) + tuple(KNN_EXCLUDE):
+            scheme = "random" if h == 0 else f"knnx{h}"
+            if not models.oof_path(m, s, scheme).exists():
+                continue
+            o = models.load_oof(m, s, scheme=scheme)
+            sc = stats.scores(o)
+            r = {"experiment": "KNN exclusion", "scheme": scheme, "model": m, "set": s, "h": h, **sc,
+                 "gain_vs_B_retained": (stats.scores(base)["rmspe"] - sc["rmspe"]) / (stats.scores(base)["rmspe"] - stats.scores(full)["rmspe"])}
+            for metric in stats.METRICS:
+                r[f"dm_t_vs_B_{metric}"] = stats.dm(o, base, metric)["t"]
+                if h:
+                    r[f"dm_t_vs_C_{metric}"] = stats.dm(o, full, metric)["t"]
+            rows.append(r)
+    out = pd.DataFrame(rows)
+    out.to_csv(RESULTS_DIR / "robustness.csv", index=False)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# Command line
+# ----------------------------------------------------------------------------------------------
+if __name__ == "__main__":
+    # python -m src.evaluation tune lgb xgb | ablation | ...
+    import sys
+    cmd, args = sys.argv[1], sys.argv[2:]
+    if cmd == "tune":
+        for lib in args:
+            tune_booster(lib)
+        tuning_summary()
+    elif cmd == "ablation":
+        print(ablation_c())
+    elif cmd == "shap":
+        shap_study()
+    elif cmd == "permutation":              # python -m src.evaluation permutation ols lgb
+        for m in args:
+            save_permutation(permutation_groups(m, ols_predictor if m == "ols" else booster_predictor(m)))
+    elif cmd == "robustness":
+        print(robustness_table())
+    elif cmd == "size":                     # python -m src.evaluation size ols ridge lasso enet lgb
+        from src.params import TRAIN_FRACTIONS
+        for frac in TRAIN_FRACTIONS:
+            for m in args:
+                size_run(m, frac)
+        training_size_table()
+    else:
+        raise SystemExit(f"unknown command {cmd}")

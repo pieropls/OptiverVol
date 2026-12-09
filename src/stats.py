@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.data import assert_closed
-from src.params import SEED
+from src.params import SEED, MODEL_LIST, BENCHMARKS, TUNED, GRID_SETS, RESULTS_DIR
 
 METRICS = ("rmspe", "qlike")
 FORECAST = {"rmspe": "yhat_rmspe", "qlike": "yhat_qlike"}
@@ -90,40 +90,61 @@ def mcs(oofs, metric, size=0.10, reps=5000, block_size=1, seed=SEED):
 
 
 # ----------------------------------------------------------------------------------------------
-# Comparison grid (08_comparison)
+# Comparison grid (results/*_cv.csv, model notebooks, evaluation/comparison)
 # ----------------------------------------------------------------------------------------------
-NAMES = {"naive": "Naive", "har": "HAR", "har_log": "HAR-log", "har_fe": "HAR-FE", "ols": "OLS", "ridge": "Ridge",
-         "lasso": "Lasso", "enet": "Elastic net", "glasso": "Group lasso", "wls": "WLS (levels)",
-         "lasso_lev": "Lasso (levels)", "rf": "Random forest", "xgb": "XGBoost", "lgb": "LightGBM",
-         "cat": "CatBoost", "mlp": "MLP"}
+NAMES = {k: v[0] for k, v in MODEL_LIST.items()}
+NAMES.update({f"{k}_tuned": f"{NAMES[k]}, tuned" for k in TUNED})
+NAMES["lasso_lev"] = "Lasso (levels)"
 PREVIOUS = {"B": "A", "C": "B"}
 
 
+def grid_keys(tuned=True):
+    """(model, set) cells of the grid: benchmarks on A, the other models on A, B, C, tuned models on C."""
+    from src.models import oof_path
+    keys = [(m, s) for m in MODEL_LIST for s in (("A",) if m in BENCHMARKS else GRID_SETS)]
+    if tuned:
+        keys += [(f"{m}_tuned", "C") for m in TUNED if oof_path(f"{m}_tuned", "C").exists()]
+    return keys
+
+
+def grid_oofs(tuned=True):
+    """{(model, set): OOF frame} for every cell of the grid (cached files only)."""
+    from src.models import load_oof
+    return {k: load_oof(*k) for k in grid_keys(tuned)}
+
+
 def score_grid(oofs):
-    """One row per (model, set): pooled RMSPE and QLIKE, and the number of OOF rows."""
-    rows = [{"model": m, "set": s, **scores(o), "rows": len(o)} for (m, s), o in oofs.items()]
+    """One row per (model, set): pooled RMSPE and QLIKE, the number of OOF rows and the family."""
+    rows = [{"model": m, "set": s, **scores(o), "rows": len(o),
+             "family": MODEL_LIST[m.removesuffix("_tuned")][1]} for (m, s), o in oofs.items()]
     return pd.DataFrame(rows)
 
 
-def dm_table(oofs, benchmark=("har", "A")):
-    """DM tests of every (model, set) against the benchmark and against the same model on the
-    previous information set (B vs A, C vs B)."""
+def _dm_cols(r, name, a, b, metric):
+    d = dm(a, b, metric)
+    r.update({f"vs_{name}_diff": d["mean_diff"], f"vs_{name}_t": d["t"], f"vs_{name}_p": d["p"]})
+
+
+def dm_table(oofs, benchmark=("har", "A"), linear="ols"):
+    """DM tests of every (model, set), both metrics, against: HAR in levels on A; the same model on the
+    previous set (B vs A, C vs B; a tuned model vs its default version on C); OLS on the same set."""
     rows = []
     for (m, s), o in oofs.items():
         for metric in METRICS:
             r = {"model": m, "set": s, "metric": metric}
             if (m, s) != benchmark:
-                d = dm(o, oofs[benchmark], metric)
-                r.update({"vs_benchmark_diff": d["mean_diff"], "vs_benchmark_t": d["t"], "vs_benchmark_p": d["p"]})
-            if s in PREVIOUS and (m, PREVIOUS[s]) in oofs:
-                d = dm(o, oofs[(m, PREVIOUS[s])], metric)
-                r.update({"vs_previous_diff": d["mean_diff"], "vs_previous_t": d["t"], "vs_previous_p": d["p"]})
+                _dm_cols(r, "har", o, oofs[benchmark], metric)
+            prev = (m.removesuffix("_tuned"), s) if m.endswith("_tuned") else (m, PREVIOUS.get(s))
+            if prev in oofs:
+                _dm_cols(r, "previous", o, oofs[prev], metric)
+            if m != linear and (linear, s) in oofs:
+                _dm_cols(r, "ols", o, oofs[(linear, s)], metric)
             rows.append(r)
     return pd.DataFrame(rows)
 
 
 def mcs_table(oofs, reps=5000):
-    """90% MCS on the CV per-time_id losses, for both metrics; one row per (model, set)."""
+    """90% MCS on the CV per-time_id losses over the whole grid, both metrics; one row per (model, set)."""
     keyed = {f"{m}__{s}": o for (m, s), o in oofs.items()}
     out = []
     for metric in METRICS:
@@ -143,3 +164,128 @@ def shapley_split(grid, simple, flexible, metric="rmspe", low="A", high="C"):
     model = 0.5 * ((f_lo - s_lo) + (f_hi - s_hi))
     return {"total": f_hi - s_lo, "information": info, "model": model,
             "information_share": info / (info + model) if info + model != 0 else np.nan}
+
+
+def shapley_table(grid, simple="ols", flexible=("tree", "rf", "xgb", "lgb", "cat", "mlp")):
+    """Shapley split from (OLS, A) to (model, C) for each flexible model, both metrics."""
+    rows = []
+    for f in flexible:
+        for metric in METRICS:
+            rows.append({"model": f, "metric": metric, **shapley_split(grid, simple, f, metric)})
+    return pd.DataFrame(rows)
+
+
+def write_cv_results(reps=5000):
+    """Write results/cv_scores.csv, dm_cv.csv, mcs_cv.csv and shapley_cv.csv from the cached OOF files."""
+    oofs = grid_oofs()
+    grid = score_grid(oofs)
+    grid.to_csv(RESULTS_DIR / "cv_scores.csv", index=False)
+    dm_table(oofs).to_csv(RESULTS_DIR / "dm_cv.csv", index=False)
+    mcs_table(oofs, reps=reps).to_csv(RESULTS_DIR / "mcs_cv.csv", index=False)
+    shapley_table(grid).to_csv(RESULTS_DIR / "shapley_cv.csv", index=False)
+    return grid
+
+
+def model_table(model):
+    """Results section of a model notebook: rows A, B, C (and "C, tuned"), from results/*_cv.csv.
+    DM t-statistics are on RMSPE (negative: this row has the lower loss)."""
+    grid = pd.read_csv(RESULTS_DIR / "cv_scores.csv").set_index(["model", "set"])
+    dmt = pd.read_csv(RESULTS_DIR / "dm_cv.csv")
+    dmt = dmt[dmt["metric"] == "rmspe"].set_index(["model", "set"])
+    mc = pd.read_csv(RESULTS_DIR / "mcs_cv.csv").set_index(["model", "set"])
+    rows = {}
+    cells = [(model, s, s) for s in GRID_SETS] + [(f"{model}_tuned", "C", "C, tuned")]
+    for m, s, label in cells:
+        if (m, s) not in grid.index:
+            continue
+        d = dmt.loc[(m, s)]
+
+        def t(col):
+            return round(float(d[col]), 2) if col in d and pd.notna(d[col]) else "—"
+        member = "/".join("in" if mc.loc[(m, s), f"{x}_in_mcs"] else "out" for x in METRICS)
+        rows[label] = {"CV RMSPE": round(grid.loc[(m, s), "rmspe"], 4), "CV QLIKE": round(grid.loc[(m, s), "qlike"], 4),
+                       "DM t vs HAR": t("vs_har_t"), "DM t vs previous set": t("vs_previous_t"),
+                       "DM t vs OLS (same set)": t("vs_ols_t"), "90% MCS (RMSPE/QLIKE)": member,
+                       "Test RMSPE": "—", "Test QLIKE": "—"}
+    return pd.DataFrame(rows).T
+
+
+def set_gain(pairs):
+    """What a set adds: for each (model, base set, new set), the scores on both sets and the DM t of
+    new vs base (negative: the new set has the lower loss)."""
+    from src.models import load_oof
+    rows = []
+    for m, base, new in pairs:
+        a, b = load_oof(m, base), load_oof(m, new)
+        sa, sb = scores(a), scores(b)
+        rows.append({"model": NAMES[m], "from": base, "to": new,
+                     "RMSPE from": round(sa["rmspe"], 4), "RMSPE to": round(sb["rmspe"], 4),
+                     "DM t (RMSPE)": round(dm(b, a, "rmspe")["t"], 2),
+                     "QLIKE from": round(sa["qlike"], 4), "QLIKE to": round(sb["qlike"], 4),
+                     "DM t (QLIKE)": round(dm(b, a, "qlike")["t"], 2)})
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------------------------
+# Diagnostics for the model notebooks
+# ----------------------------------------------------------------------------------------------
+
+def error_by_decile(oofs, q=10):
+    """For each decile of y (CV windows): mean relative error (y - yhat)/y and RMSPE of each model's
+    RMSPE forecast, and the decile's share of the model's total squared percentage error.
+    oofs: {label: OOF frame} with identical rows."""
+    first = next(iter(oofs.values()))
+    dec = pd.qcut(first["y"].rank(method="first"), q, labels=False) + 1
+    out = {}
+    for label, o in oofs.items():
+        rel = (o["y"] - o["yhat_rmspe"]) / o["y"]
+        g = pd.DataFrame({"rel": rel, "sq": rel ** 2, "dec": dec.to_numpy()}).groupby("dec")
+        out[(label, "bias")] = g["rel"].mean()
+        out[(label, "RMSPE")] = np.sqrt(g["sq"].mean())
+        out[(label, "share of error")] = g["sq"].sum() / (rel ** 2).sum()
+    tab = pd.DataFrame(out)
+    tab.index = [f"{i} ({first['y'][dec == i].min():.4f}-{first['y'][dec == i].max():.4f})" for i in tab.index]
+    tab.index.name = "y decile (range)"
+    return tab
+
+
+def backtransform_table(oof):
+    """RMSPE and QLIKE of exp(mu), exp(mu - 1.5 s2) and exp(mu + s2) for a log model."""
+    from src.models import back_transform
+    rules = {"exp(mu)": np.exp(oof["mu"]), "exp(mu - 1.5 s2)": back_transform(oof["mu"], oof["s2"], "rmspe"),
+             "exp(mu + s2)": back_transform(oof["mu"], oof["s2"], "qlike")}
+    return pd.DataFrame({r: {"RMSPE": rmspe(oof["y"], f), "QLIKE": qlike(oof["y"], f)} for r, f in rules.items()}).T
+
+
+def by_stock(oofs, metric="rmspe"):
+    """Per-stock score of each model (pooled over the stock's CV windows)."""
+    out = {}
+    for label, o in oofs.items():
+        L = pd.Series(oof_losses(o, metric)).groupby(o["stock_id"].to_numpy()).mean()
+        out[label] = np.sqrt(L) if metric == "rmspe" else L
+    return pd.DataFrame(out)
+
+
+def versus(model):
+    """Why it wins or loses: the model's CV RMSPE and QLIKE on each set, and the relative gap (%) to HAR,
+    HAR-FE, OLS on the same set and the best cell of the grid (negative: this model is better)."""
+    grid = pd.read_csv(RESULTS_DIR / "cv_scores.csv").set_index(["model", "set"])
+    sets = ("A",) if model in BENCHMARKS else GRID_SETS
+    cells = [(model, s, s) for s in sets] + [(f"{model}_tuned", "C", "C, tuned")]
+    best = {m: grid[m].idxmin() for m in METRICS}
+    rows = {}
+    for m, s, label in cells:
+        if (m, s) not in grid.index:
+            continue
+        r = {}
+        for metric in METRICS:
+            v = grid.loc[(m, s), metric]
+            r[f"{metric.upper()}"] = round(v, 4)
+            for name, ref in (("HAR", ("har", "A")), ("HAR-FE", ("har_fe", "A")), ("OLS same set", ("ols", s)),
+                              ("best", best[metric])):
+                r[f"{metric.upper()} vs {name} (%)"] = round(100 * (v / grid.loc[ref, metric] - 1), 2)
+        rows[label] = r
+    for metric in METRICS:
+        m, s = best[metric]
+        print(f"best cell on {metric.upper()}: {NAMES[m]} on {s} ({grid.loc[(m, s), metric]:.4f})")
+    return pd.DataFrame(rows).T

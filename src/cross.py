@@ -37,6 +37,11 @@ def log_matrix(df, col):
 class CrossSection:
     """All set C structures of one outer fold, fitted on the training time_ids."""
 
+    def __init__(self, exclude=None):
+        """exclude: optional (positions, h): a Series time_id -> position in the recovered time order;
+        neighbors within h positions of the window are excluded (evaluation/robustness only)."""
+        self.exclude = exclude
+
     def fit(self, df, train_ids):
         self.train_ids_ = np.sort(np.asarray(train_ids))
         L = log_matrix(df[df["time_id"].isin(self.train_ids_)], "vol_rv_600")
@@ -92,9 +97,18 @@ class CrossSection:
         self.rv_mean_ = {h: np.nanmean(v, axis=0) for h, v in self.nn_values_.items()}
 
     def neighbors(self, time_ids, Mq):
-        """(indices into the training time_ids, distances): K nearest, never the window itself."""
-        dist, idx = self.nn_.kneighbors(Mq)
-        own = self.train_ids_[idx] == np.asarray(time_ids)[:, None]
+        """(indices into the training time_ids, distances): K nearest, never the window itself (nor,
+        with `exclude`, a window within h positions of it in the recovered time order)."""
+        if self.exclude is None:
+            dist, idx = self.nn_.kneighbors(Mq)
+            own = self.train_ids_[idx] == np.asarray(time_ids)[:, None]
+        else:
+            pos, h = self.exclude
+            n = min(K_NEIGHBORS + 2 * h + 2, len(self.train_ids_))
+            dist, idx = self.nn_.kneighbors(Mq, n_neighbors=n)
+            pq = pos.reindex(np.asarray(time_ids)).to_numpy()
+            pc = pos.reindex(self.train_ids_[idx].ravel()).to_numpy().reshape(idx.shape)
+            own = np.abs(pc - pq[:, None]) <= h                 # includes the window itself (distance 0)
         keep = np.zeros_like(own)
         for i in range(len(idx)):                        # first K entries that are not the window itself
             ok = np.flatnonzero(~own[i])[:K_NEIGHBORS]
@@ -151,20 +165,32 @@ class CrossSection:
                 "clusters": self.clusters_.tolist(), "kmeans": self.kmeans_.tolist()}
 
 
-def fit_fold(df, k):
+def fit_fold(df, k, exclude=None):
     """Fit set C on the training time_ids of outer fold k (folds != k) and transform every window of df."""
     train_ids = df.loc[(df["fold"] != k) & (df["fold"] >= 0), "time_id"].unique()
-    cs = CrossSection().fit(df, train_ids)
+    cs = CrossSection(exclude).fit(df, train_ids)
     return cs, cs.transform(df)
 
 
-def fold_features(k, seed=SPLIT_SEED):
-    """Cached set C features of fold k for all CV windows (cache/setc/fold<k>_<seed>.parquet)."""
-    path = SETC_DIR / f"fold{k}_{seed}.parquet"
+def fold_features(k, seed=SPLIT_SEED, scheme="random"):
+    """Cached set C features of fold k for all CV windows of the scheme (cache/setc/).
+
+    scheme "random": the CV folds (fold<k>_<seed>.parquet). "blocked": contiguous blocks of the
+    recovered time order with purged boundaries; "knnx<h>": the CV folds with neighbors within h
+    positions excluded (evaluation/robustness)."""
+    name = f"fold{k}_{seed}" if scheme == "random" else f"{scheme}_fold{k}"
+    path = SETC_DIR / f"{name}.parquet"
     if not path.exists():
-        from src.data import cv_frame
+        from src import data, evaluation
         SETC_DIR.mkdir(parents=True, exist_ok=True)
-        cs, feats = fit_fold(cv_frame(seed), k)
+        exclude = None
+        if scheme == "blocked":
+            df = evaluation.blocked_frame(k)
+        else:
+            df = data.cv_frame(seed)
+            if scheme.startswith("knnx"):
+                exclude = (evaluation.time_order()["position"], int(scheme[4:]))
+        cs, feats = fit_fold(df, k, exclude)
         feats.to_parquet(path, index=False)
         path.with_suffix(".json").write_text(json.dumps(cs.summary(), default=float))
     return pd.read_parquet(path)

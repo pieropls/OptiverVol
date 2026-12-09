@@ -48,13 +48,23 @@ def _tensor(x):
     return torch.as_tensor(np.asarray(x, dtype=np.float32))
 
 
-def train(Xt, yt, seed, epochs=None, Xv=None, yv=None):
+def config(params=None):
+    """MLP_PARAMS updated by a tuning configuration (lr, weight_decay, dropout, width, depth, batch)."""
+    P = dict(MLP_PARAMS)
+    if params:
+        P.update({k: params[k] for k in ("lr", "weight_decay", "dropout", "batch") if k in params})
+        if "width" in params:
+            P["hidden"] = (int(params["width"]),) * int(params["depth"])
+    return P
+
+
+def train(Xt, yt, seed, epochs=None, Xv=None, yv=None, P=None):
     """Train one network. With (Xv, yv): early stopping, returns (model at best epoch, best epoch,
     validation curve). With epochs: a fixed number of epochs, returns (model, epochs, None)."""
-    P = MLP_PARAMS
+    P = MLP_PARAMS if P is None else P
     torch.manual_seed(seed)
     Xt, yt = _tensor(Xt), _tensor(yt)
-    net = MLP(Xt.shape[1])
+    net = MLP(Xt.shape[1], hidden=P["hidden"], dropout=P["dropout"])
     opt = torch.optim.Adam(net.parameters(), lr=P["lr"], weight_decay=P["weight_decay"])
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=P["max_epochs"])
     gen = torch.Generator().manual_seed(seed)
@@ -91,8 +101,10 @@ def predict(net, X):
         return net(_tensor(X)).numpy().astype(float)
 
 
-def fit_mlp(tr, va, inner, set_name):
-    """Inner fit per seed (early stopping, s2), then the refit on 4 folds; seeds averaged."""
+def fit_mlp(tr, va, inner, set_name, params=None):
+    """Inner fit per seed (early stopping, s2), then the refit on 4 folds; seeds averaged.
+    `params` is a tuning configuration (mlp_tuned)."""
+    P = config(params)
     cols = models.set_columns(set_name, tr, linear=True)
     it, iv = tr[~inner], tr[inner]
     p_in = models.Prep(cols, standardize=True).fit(it)
@@ -104,18 +116,18 @@ def fit_mlp(tr, va, inner, set_name):
     mu_iv, mu_va, states, info = [], [], [], {"seeds": [], "n_features": Xi.shape[1]}
     for seed in MLP_PARAMS["seeds"]:
         t0 = time.time()
-        net, best, curve = train(Xi, yi - ci, seed, Xv=Xv, yv=yv - ci)
+        net, best, curve = train(Xi, yi - ci, seed, Xv=Xv, yv=yv - ci, P=P)
         mu_iv.append(predict(net, Xv) + ci)
         n = max(1, int(round(REFIT_FACTOR * best)))
         t1 = time.time()
-        net, _, _ = train(Xo, yo - co, seed, epochs=n)
+        net, _, _ = train(Xo, yo - co, seed, epochs=n, P=P)
         mu_va.append(predict(net, Xva) + co)
         states.append(net.state_dict())
         info["seeds"].append({"seed": seed, "best_epoch": best, "refit_epochs": n, "inner_seconds": round(t1 - t0, 1),
                               "refit_seconds": round(time.time() - t1, 1), "curve": curve})
     s2 = models.stock_s2(yv, np.mean(mu_iv, axis=0), iv["stock_id"])
     info["n_parameters"] = int(sum(p.numel() for p in net.parameters()))
-    save = {"states": states, "center": co, "n_features": Xi.shape[1]}
+    save = {"states": states, "center": co, "n_features": Xi.shape[1], "hidden": P["hidden"], "dropout": P["dropout"]}
     return {"mu": np.mean(mu_va, axis=0), "s2": models.s2_for(s2, va["stock_id"]), "info": info,
             "save": lambda path: torch.save(save, str(path) + ".pt")}
 
@@ -125,7 +137,7 @@ def load_mlp(model, set_name, k):
     saved = torch.load(str(MODEL_DIR / f"{model}__{set_name}__fold{k}") + ".pt")
     nets = []
     for state in saved["states"]:
-        net = MLP(saved["n_features"])
+        net = MLP(saved["n_features"], hidden=saved["hidden"], dropout=saved["dropout"])
         net.load_state_dict(state)
         nets.append(net)
     return nets, saved["center"]
@@ -134,16 +146,98 @@ def load_mlp(model, set_name, k):
 models.MODELS["mlp"] = fit_mlp
 
 
+def mlp_predictor(set_name, k, tr, va, model="mlp"):
+    """(design matrix of va, predict(design, stock_id) -> mu) from the saved fold-k networks."""
+    nets_, center = load_mlp(model, set_name, k)
+    p = models.Prep(models.set_columns(set_name, tr, linear=True), standardize=True).fit(tr)
+
+    def f(D, sid):
+        return np.mean([predict(n, D.to_numpy()) for n in nets_], axis=0) + center
+    return p(va), f
+
+
+def seed_scores(set_name, model="mlp"):
+    """Out-of-fold RMSPE and QLIKE of each seed's network alone and of their average (the model),
+    all with the model's s2. Checks that the saved networks reproduce the cached OOF mu."""
+    oof = models.load_oof(model, set_name)
+    mus = {}
+    for k in range(models.N_FOLDS):
+        tr, va, _ = models.fold_frames(k, set_name)
+        nets_, center = load_mlp(model, set_name, k)
+        X = models.Prep(models.set_columns(set_name, tr, linear=True), standardize=True).fit(tr)(va).to_numpy()
+        for j, n in enumerate(nets_):
+            mus.setdefault(j, []).append(predict(n, X) + center)
+    mus = {j: np.concatenate(v) for j, v in mus.items()}
+    assert np.allclose(np.mean(list(mus.values()), axis=0), oof["mu"].to_numpy(), atol=1e-6)
+    rows = {}
+    for j, mu in mus.items():
+        o = oof.assign(yhat_rmspe=models.back_transform(mu, oof["s2"], "rmspe"),
+                       yhat_qlike=models.back_transform(mu, oof["s2"], "qlike"))
+        rows[f"seed {MLP_PARAMS['seeds'][j]} alone"] = stats.scores(o)
+    rows["average of the seeds (the model)"] = stats.scores(oof)
+    return pd.DataFrame(rows).T
+
+
+def fit_mlp_tuned(tr, va, inner, set_name):
+    from src import evaluation
+    return fit_mlp(tr, va, inner, set_name, params=evaluation.tuned_params("mlp"))
+
+
+models.MODELS["mlp_tuned"] = fit_mlp_tuned
+
+
+class MLPObjective:
+    """One network (seed 1) on the nested tuning split: params -> (objective, best epoch)."""
+
+    def __init__(self):
+        from src import evaluation
+        fit, self.stop, self.va = evaluation.tuning_frames()
+        p = models.Prep(models.set_columns("C", fit, linear=True), standardize=True).fit(fit)
+        self.X = p(fit).to_numpy(), p(self.stop).to_numpy(), p(self.va).to_numpy()
+        self.y = np.log(fit["y"].to_numpy()), np.log(self.stop["y"].to_numpy())
+        self.c = self.y[0].mean()
+
+    def __call__(self, params):
+        from src import evaluation
+        Xf, Xs, Xv = self.X
+        net, best, _ = train(Xf, self.y[0] - self.c, 1, Xv=Xs, yv=self.y[1] - self.c, P=config(params))
+        return evaluation.tuning_objective(self.stop, self.va, predict(net, Xs) + self.c, predict(net, Xv) + self.c), int(best)
+
+
+def tune_mlp():
+    """Default configuration, then random search with MLP_TUNE_TRIALS trials."""
+    from src import evaluation
+    from src.params import MLP_TUNE_TRIALS, TUNE_SPACE
+    objective = MLPObjective()
+    evaluation.run_study("mlp", objective, "default", 1, None)
+    evaluation.run_study("mlp", objective, "random", MLP_TUNE_TRIALS, TUNE_SPACE["mlp"])
+
+
 if __name__ == "__main__":
-    # python -m src.nets mlp [mlp_tuned ...] --sets C B A [--force]
+    # python -m src.nets mlp [mlp_tuned ...] --sets C B A [--force]  |  python -m src.nets tune
     import argparse
+    import sys
+    if sys.argv[1] == "tune":
+        tune_mlp()
+        sys.exit()
+    if sys.argv[1] == "permutation":         # permutation importance by group, set C
+        from src import evaluation
+        evaluation.save_permutation(evaluation.permutation_groups("mlp", mlp_predictor))
+        sys.exit()
+    if sys.argv[1] == "size":                # training size, set C
+        from src import evaluation
+        from src.params import TRAIN_FRACTIONS
+        for frac in TRAIN_FRACTIONS:
+            evaluation.size_run("mlp", frac)
+        sys.exit()
     ap = argparse.ArgumentParser()
     ap.add_argument("models", nargs="+")
     ap.add_argument("--sets", nargs="+", default=["C", "B", "A"])
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--scheme", default="random")
     a = ap.parse_args()
     for name in a.models:
         for s in a.sets:
             t = time.time()
-            oof = models.fit_cv(name, s, force=a.force)
+            oof = models.fit_cv(name, s, force=a.force, scheme=a.scheme)
             print(f"done {name} {s}: {stats.scores(oof)}, {(time.time() - t) / 60:.1f} min", flush=True)
