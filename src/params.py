@@ -1,8 +1,9 @@
-"""Paths, seeds, horizons, hyperparameters and feature groups. Every other module reads from here.
+"""Paths, seeds, horizons, hyperparameters, feature groups, search spaces and TEST_OPEN.
+Every other module reads from here.
 
-DATA_DIR holds the raw Optiver files (train.csv, book_train.parquet/, trade_train.parquet/).
-It defaults to ../data next to the repo and can be overridden with the environment variable
-OPTIVER_DATA.
+RAW_DIR holds the Kaggle files (train.csv, book_train.parquet/, trade_train.parquet/). It is
+data/raw/ in the repo (symlinks to the downloaded files) and can be overridden with the environment
+variable OPTIVER_DATA. data.build_clean() writes the checked, typed and sorted tables to data/clean/.
 """
 
 import os
@@ -12,18 +13,32 @@ from pathlib import Path
 # Paths
 # ----------------------------------------------------------------------------------------------
 REPO_DIR = Path(__file__).resolve().parents[1]
-DATA_DIR = Path(os.environ.get("OPTIVER_DATA", REPO_DIR.parent / "data")).resolve()
-BOOK_DIR = DATA_DIR / "book_train.parquet"
-TRADE_DIR = DATA_DIR / "trade_train.parquet"
-TRAIN_CSV = DATA_DIR / "train.csv"
+RAW_DIR = Path(os.environ.get("OPTIVER_DATA", REPO_DIR / "data" / "raw")).resolve()
+RAW_BOOK_DIR = RAW_DIR / "book_train.parquet"
+RAW_TRADE_DIR = RAW_DIR / "trade_train.parquet"
+RAW_TRAIN_CSV = RAW_DIR / "train.csv"
 
-CACHE_DIR = REPO_DIR / "cache"            # gitignored: features, splits, out-of-fold predictions
-OOF_DIR = CACHE_DIR / "oof"
+CLEAN_DIR = REPO_DIR / "data" / "clean"   # gitignored: book/, trade/ (one file per stock), windows.parquet
+CLEAN_BOOK_DIR = CLEAN_DIR / "book"
+CLEAN_TRADE_DIR = CLEAN_DIR / "trade"
+WINDOWS_PATH = CLEAN_DIR / "windows.parquet"
+
+CACHE_DIR = REPO_DIR / "cache"            # gitignored: features, set C per fold, OOF predictions, models
 FEATURES_PATH = CACHE_DIR / "features.parquet"
-RESULTS_DIR = REPO_DIR / "results"        # committed: small CSV summaries and figures
+SETC_DIR = CACHE_DIR / "setc"
+OOF_DIR = CACHE_DIR / "oof"
+MODEL_DIR = CACHE_DIR / "models"
+RESULTS_DIR = REPO_DIR / "results"        # committed: CSV summaries and figures/
 FIG_DIR = RESULTS_DIR / "figures"
 ASSETS_DIR = REPO_DIR / "assets"
 LOG_DIR = REPO_DIR / "logs"
+
+# ----------------------------------------------------------------------------------------------
+# Test set
+# ----------------------------------------------------------------------------------------------
+# The 20% test windows (fold -1) are opened once, by the test task, from a tagged commit. Until then
+# every function that could fit on, score, plot or summarize them asserts TEST_OPEN.
+TEST_OPEN = False
 
 # ----------------------------------------------------------------------------------------------
 # Data
@@ -42,7 +57,7 @@ N_FOLDS = 5
 SEED = 20261203                           # model seeds
 
 # ----------------------------------------------------------------------------------------------
-# Hyperparameters (first-version defaults; no tuning yet)
+# Hyperparameters (first-version defaults; tuned variants come from evaluation/tuning)
 # ----------------------------------------------------------------------------------------------
 THREADS = int(os.environ.get("OPTIVER_THREADS", 8))   # per process
 MAX_ROUNDS = 5000
@@ -58,6 +73,8 @@ CAT_PARAMS = dict(loss_function="RMSE", depth=6, learning_rate=0.05, random_seed
                   thread_count=THREADS, verbose=False, allow_writing_files=False)
 RF_PARAMS = dict(n_estimators=300, max_samples=0.2, min_samples_leaf=50, max_features=1.0,
                  oob_score=True, random_state=SEED, n_jobs=THREADS)
+DT_DEPTHS = (4, 6, 8, 10, 12, 16)         # decision tree: max_depth chosen on the inner fold
+DT_MIN_LEAF = 100
 
 MLP_PARAMS = dict(hidden=(256, 128, 64), dropout=0.1, lr=1e-3, weight_decay=1e-5, batch=2048,
                   max_epochs=100, patience=10, seeds=(1, 2, 3), threads=4)
@@ -88,17 +105,32 @@ GROUPS = {
     "book_L1": names("book", ["spread", "depth1", "imb1"]),
     "L2": names("vol", ["rvs"]) + names("book", ["depth12", "imb12", "gap"]),
     "trade": names("trade", TRADE_FEATS),
-    # set C: the columns depend on the fold (number of principal components); cross.py fills them
+    # set C: the columns depend on the fold (number of principal components); cross.py builds them
     "mkt": [],
     "stock": [],
 }
-WINDOW_FEATURES = [c for g in ("A", "vol_other", "book_L1", "L2", "trade") for c in GROUPS[g]]
+WINDOW_GROUPS = ("A", "vol_other", "book_L1", "L2", "trade")
+WINDOW_FEATURES = [c for g in WINDOW_GROUPS for c in GROUPS[g]]
 
+# Set C by unsupervised tool (column-name prefixes), for the ablation in features/C
+SETC_TOOLS = {
+    "means": ("mkt_rv_", "mkt_rvs_"),
+    "clusters": ("mkt_clu_rv_", "stock_clu"),
+    "pca": ("mkt_pc", "stock_load"),
+    "knn": ("mkt_nn_",),
+}
+
+# Information sets: window groups and set C tools. A, B, C are the grid; the others are diagnostics.
+_B = list(WINDOW_GROUPS)
 SETS = {
     "A": ["A"],
-    "B": ["A", "vol_other", "book_L1", "L2", "trade"],
-    "C": ["A", "vol_other", "book_L1", "L2", "trade", "mkt", "stock"],
+    "B": _B,
+    "C": _B + list(SETC_TOOLS),
+    "S": [],                                               # the stock level alone (features/A)
+    "B_noL2": [g for g in _B if g != "L2"],                # features/B
+    **{f"B_{t}": _B + [t] for t in SETC_TOOLS},            # features/C ablation
 }
+GRID_SETS = ("A", "B", "C")
 
 # Model transforms (applied in models.py)
 LOG_COLS = names("vol", VOL_FEATS) + names("book", ["spread", "gap"])

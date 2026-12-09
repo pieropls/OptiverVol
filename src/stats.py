@@ -9,6 +9,7 @@ from math import erfc, sqrt
 import numpy as np
 import pandas as pd
 
+from src.data import assert_closed
 from src.params import SEED
 
 METRICS = ("rmspe", "qlike")
@@ -36,6 +37,7 @@ def qlike(y, yhat):
 
 def oof_losses(oof, metric):
     """Row losses of an out-of-fold frame, each metric scored with its own point forecast."""
+    assert_closed(oof)
     return losses(oof["y"], oof[FORECAST[metric]], metric)
 
 

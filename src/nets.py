@@ -3,7 +3,7 @@
 On macOS, torch's OpenMP runtime deadlocks if LightGBM, XGBoost or CatBoost were loaded in the
 same process, so this module runs in its own process:
 
-    OMP_NUM_THREADS=4 python -m src.nets --sets C B A
+    OMP_NUM_THREADS=8 python -m src.nets mlp --sets C B A
 
 Model: inputs are the set's features on the model scale plus stock_rvbar, standardized on the
 training rows (stock_clu is left out: it is a label, for trees only). Hidden layers 256-128-64,
@@ -16,7 +16,7 @@ round(1.2 x best epoch) epochs on the same schedule. CPU only; 3 seeds, averaged
 import os
 import time
 
-from src.params import MLP_PARAMS, REFIT_FACTOR, RESULTS_DIR
+from src.params import MLP_PARAMS, REFIT_FACTOR, MODEL_DIR
 
 os.environ.setdefault("OMP_NUM_THREADS", str(MLP_PARAMS["threads"]))
 
@@ -101,7 +101,7 @@ def fit_mlp(tr, va, inner, set_name):
     yi, yo = np.log(it["y"].to_numpy()), np.log(tr["y"].to_numpy())
     ci, co = yi.mean(), yo.mean()                     # target centered with the training mean
     yv = np.log(iv["y"].to_numpy())
-    mu_iv, mu_va, info = [], [], {"seeds": [], "n_features": Xi.shape[1]}
+    mu_iv, mu_va, states, info = [], [], [], {"seeds": [], "n_features": Xi.shape[1]}
     for seed in MLP_PARAMS["seeds"]:
         t0 = time.time()
         net, best, curve = train(Xi, yi - ci, seed, Xv=Xv, yv=yv - ci)
@@ -110,27 +110,40 @@ def fit_mlp(tr, va, inner, set_name):
         t1 = time.time()
         net, _, _ = train(Xo, yo - co, seed, epochs=n)
         mu_va.append(predict(net, Xva) + co)
+        states.append(net.state_dict())
         info["seeds"].append({"seed": seed, "best_epoch": best, "refit_epochs": n, "inner_seconds": round(t1 - t0, 1),
                               "refit_seconds": round(time.time() - t1, 1), "curve": curve})
     s2 = models.stock_s2(yv, np.mean(mu_iv, axis=0), iv["stock_id"])
-    return {"mu": np.mean(mu_va, axis=0), "s2": models.s2_for(s2, va["stock_id"]), "info": info}
+    info["n_parameters"] = int(sum(p.numel() for p in net.parameters()))
+    save = {"states": states, "center": co, "n_features": Xi.shape[1]}
+    return {"mu": np.mean(mu_va, axis=0), "s2": models.s2_for(s2, va["stock_id"]), "info": info,
+            "save": lambda path: torch.save(save, str(path) + ".pt")}
+
+
+def load_mlp(model, set_name, k):
+    """The refit networks of fold k (one per seed) and the target center, saved by cv_run."""
+    saved = torch.load(str(MODEL_DIR / f"{model}__{set_name}__fold{k}") + ".pt")
+    nets = []
+    for state in saved["states"]:
+        net = MLP(saved["n_features"])
+        net.load_state_dict(state)
+        nets.append(net)
+    return nets, saved["center"]
 
 
 models.MODELS["mlp"] = fit_mlp
 
 
 if __name__ == "__main__":
+    # python -m src.nets mlp [mlp_tuned ...] --sets C B A [--force]
     import argparse
     ap = argparse.ArgumentParser()
+    ap.add_argument("models", nargs="+")
     ap.add_argument("--sets", nargs="+", default=["C", "B", "A"])
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
-    progress = RESULTS_DIR / "mlp_progress.csv"
-    for s in a.sets:
-        t = time.time()
-        oof = models.cv_run("mlp", s, force=a.force)
-        row = {"set": s, **stats.scores(oof), "minutes": round((time.time() - t) / 60, 1)}
-        old = pd.read_csv(progress) if progress.exists() else pd.DataFrame()
-        old = old[old["set"] != s] if len(old) else old
-        pd.concat([old, pd.DataFrame([row])], ignore_index=True).to_csv(progress, index=False)
-        print(f"done mlp {s}: {row}", flush=True)
+    for name in a.models:
+        for s in a.sets:
+            t = time.time()
+            oof = models.fit_cv(name, s, force=a.force)
+            print(f"done {name} {s}: {stats.scores(oof)}, {(time.time() - t) / 60:.1f} min", flush=True)

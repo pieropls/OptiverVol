@@ -12,11 +12,15 @@ Protocol (README, "Evaluation protocol")
 - Stock level: linear models get stock fixed effects (within-stock demeaning on the training rows);
   every other model gets stock_rvbar, the stock's mean log y on its training rows.
 
+Entry point: fit_cv(name, sets) returns the cached out-of-fold predictions (cache/oof/) if they exist,
+and fits them otherwise. Heavy runs: python -m src.models <name> ... --sets A B C.
+
 GBM libraries are imported inside their fit functions only (torch must never share a process with
 them on macOS; torch lives in nets.py).
 """
 
 import json
+import sys
 import time
 
 import numpy as np
@@ -24,11 +28,11 @@ import pandas as pd
 
 from src import data
 from src.params import (VOL_FLOOR, LOG_COLS, LOG_CENTER_COLS, LOG1P_COLS, RAW_COLS, GROUPS, SETS,
-                        N_FOLDS, OOF_DIR, SPLIT_SEED, ENET_L1_RATIOS, N_LAMBDAS, LGB_PARAMS,
-                        XGB_PARAMS, CAT_PARAMS, RF_PARAMS, MAX_ROUNDS, EARLY_STOP, REFIT_FACTOR)
+                        SETC_TOOLS, WINDOW_GROUPS, GRID_SETS, N_FOLDS, OOF_DIR, MODEL_DIR, SPLIT_SEED,
+                        ENET_L1_RATIOS, N_LAMBDAS, LGB_PARAMS, XGB_PARAMS, CAT_PARAMS, RF_PARAMS,
+                        DT_DEPTHS, DT_MIN_LEAF, MAX_ROUNDS, EARLY_STOP, REFIT_FACTOR)
 
 OOF_COLS = ["stock_id", "time_id", "fold", "y", "mu", "s2", "yhat_rmspe", "yhat_qlike"]
-WINDOW_GROUPS = ("A", "vol_other", "book_L1", "L2", "trade")
 
 # ----------------------------------------------------------------------------------------------
 # Model transforms
@@ -77,17 +81,26 @@ def center(X, stock_id, means, cols=LOG_CENTER_COLS):
     return X
 
 
+def uses_setc(set_name):
+    """True if the set contains set C columns (fitted per fold in cross.py)."""
+    return any(t in SETC_TOOLS for t in SETS[set_name])
+
+
 def set_columns(set_name, frame, linear=False):
     """Feature columns of an information set present in `frame` (stock level not included).
 
-    Set C adds every mkt_* column and stock_load*; stock_clu (a cluster label) only for trees.
+    Window groups first (params.WINDOW_GROUPS order), then the mkt_* columns of the set's set C
+    tools in the frame's order, then stock_load* (PCA) and stock_clu (clusters; a label, for trees only).
     """
-    cols = [c for g in SETS[set_name] if g in WINDOW_GROUPS for c in GROUPS[g]]
-    if "mkt" in SETS[set_name]:
-        cols += [c for c in frame.columns if c.startswith("mkt_")]
-    if "stock" in SETS[set_name]:
-        cols += [c for c in frame.columns if c.startswith("stock_load")]
-        if not linear and "stock_clu" in frame.columns:
+    groups = SETS[set_name]
+    cols = [c for g in groups if g in WINDOW_GROUPS for c in GROUPS[g]]
+    tools = [t for t in groups if t in SETC_TOOLS]
+    if tools:
+        prefixes = tuple(p for t in tools for p in SETC_TOOLS[t] if p.startswith("mkt_"))
+        cols += [c for c in frame.columns if c.startswith(prefixes)]
+        if "pca" in tools:
+            cols += [c for c in frame.columns if c.startswith("stock_load")]
+        if "clusters" in tools and not linear and "stock_clu" in frame.columns:
             cols.append("stock_clu")
     return cols
 
@@ -208,25 +221,36 @@ def fold_frames(k, set_name, seed=SPLIT_SEED):
     For set C, the mkt_* and stock_* columns fitted on the outer-train time_ids are merged in.
     """
     df = cv_data(seed)
-    if "mkt" in SETS[set_name]:
+    if uses_setc(set_name):
         from src import cross
         df = df.merge(cross.fold_features(k, seed), on=["stock_id", "time_id"], how="left", validate="one_to_one")
-    tr = df[df["fold"] != k].reset_index(drop=True)
-    va = df[df["fold"] == k].reset_index(drop=True)
+    tr = data.assert_closed(df[df["fold"] != k].reset_index(drop=True))
+    va = data.assert_closed(df[df["fold"] == k].reset_index(drop=True))
     inner = (tr["fold"] == (k + 1) % N_FOLDS).to_numpy()
     return tr, va, inner
+
+
+def _fit_function(model):
+    """MODELS[model]; the networks register themselves when src.nets is imported, which is only
+    allowed in a process without LightGBM, XGBoost or CatBoost (macOS deadlock)."""
+    if model not in MODELS:
+        gbm = [m for m in ("lightgbm", "xgboost", "catboost") if m in sys.modules]
+        assert not gbm, f"{model} needs torch, which cannot share a process with {gbm}: run python -m src.nets"
+        import src.nets  # noqa: F401  (registers the networks in MODELS)
+    return MODELS[model]
 
 
 def cv_run(model, set_name, force=False, seed=SPLIT_SEED, verbose=True, **kw):
     """Out-of-fold predictions of `model` on `set_name`, cached in cache/oof/<model>__<set>.parquet.
 
     The fit function MODELS[model](tr, va, inner, set_name, **kw) returns a dict with either
-    mu and s2 (log models) or yhat (level models), and an info dict (penalty, iterations, ...).
+    mu and s2 (log models) or yhat (level models), an info dict (penalty, iterations, ...) and,
+    for boosters and networks, the refit model (saved to cache/models/ for interpretability).
     """
     path = oof_path(model, set_name)
     if path.exists() and not force:
-        return pd.read_parquet(path)
-    fit = MODELS[model]
+        return data.assert_closed(pd.read_parquet(path))
+    fit = _fit_function(model)
     parts, info = [], []
     for k in range(N_FOLDS):
         tr, va, inner = fold_frames(k, set_name, seed)
@@ -235,13 +259,27 @@ def cv_run(model, set_name, force=False, seed=SPLIT_SEED, verbose=True, **kw):
         sec = time.time() - t0
         parts.append(make_oof(va, out.get("mu"), out.get("s2"), out.get("yhat")))
         info.append({"fold": k, "seconds": round(sec, 2), **out.get("info", {})})
+        if "save" in out:
+            MODEL_DIR.mkdir(parents=True, exist_ok=True)
+            out["save"](MODEL_DIR / f"{model}__{set_name}__fold{k}")
         if verbose:
-            print(f"{model} {set_name} fold {k}: {sec:.1f} s {out.get('info', {})}", flush=True)
+            short = {a: b for a, b in out.get("info", {}).items() if a not in ("curve", "seeds")}
+            print(f"{model} {set_name} fold {k}: {sec:.1f} s {short}", flush=True)
     oof = pd.concat(parts, ignore_index=True)
     OOF_DIR.mkdir(parents=True, exist_ok=True)
     oof.to_parquet(path, index=False)
     path.with_suffix(".json").write_text(json.dumps(info, indent=1, default=float))
     return oof
+
+
+def fit_cv(name, sets=GRID_SETS, force=False, seed=SPLIT_SEED, **kw):
+    """Out-of-fold predictions of model `name` on each set: the cached file if present, else a fit.
+
+    `sets` is one set name (returns a frame) or a sequence of names (returns {set: frame}).
+    """
+    if isinstance(sets, str):
+        return cv_run(name, sets, force=force, seed=seed, **kw)
+    return {s: cv_run(name, s, force=force, seed=seed, **kw) for s in sets}
 
 
 def cross_fit_s2(fit_predict, tr, inner):
@@ -571,7 +609,54 @@ def fit_boost(tr, va, inner, set_name, lib="lgb"):
     mu = _predict(lib, m, p_out(va), n)
     info = {"best_iter": int(best), "refit_rounds": n, "inner_seconds": round(t1 - t0, 2),
             "refit_seconds": round(time.time() - t1, 2), "n_features": len(cols) + 1, "curve": [float(c) for c in curve]}
-    return {"mu": mu, "s2": s2_for(s2, va["stock_id"]), "info": info}
+    return {"mu": mu, "s2": s2_for(s2, va["stock_id"]), "info": info, "save": lambda path: save_booster(lib, m, path)}
+
+
+BOOSTER_EXT = {"lgb": ".txt", "xgb": ".json", "cat": ".cbm"}
+
+
+def save_booster(lib, m, path):
+    """Save the refit booster of one fold (cache/models/<model>__<set>__fold<k>.<ext>)."""
+    m.save_model(str(path) + BOOSTER_EXT[lib])
+
+
+def load_booster(model, set_name, k, lib=None):
+    """The refit booster of fold k, saved by cv_run."""
+    lib = lib or model.split("_")[0]
+    path = str(MODEL_DIR / f"{model}__{set_name}__fold{k}") + BOOSTER_EXT[lib]
+    if lib == "lgb":
+        import lightgbm as lgb
+        return lgb.Booster(model_file=path)
+    if lib == "xgb":
+        import xgboost as xgb
+        m = xgb.Booster()
+        m.load_model(path)
+        return m
+    from catboost import CatBoostRegressor
+    return CatBoostRegressor().load_model(path)
+
+
+def fit_tree(tr, va, inner, set_name):
+    """CART regression tree on log y: max_depth chosen on the inner fold (DT_DEPTHS), s2 from the
+    inner fold at that depth, then the refit on the 4 outer-train folds."""
+    from sklearn.tree import DecisionTreeRegressor
+    cols = set_columns(set_name, tr)
+    it, iv = tr[~inner], tr[inner]
+    p_in = Prep(cols).fit(it)
+    Xi, Xv = p_in(it).to_numpy(), p_in(iv).to_numpy()
+    yi, yv = np.log(it["y"].to_numpy()), np.log(iv["y"].to_numpy())
+    loss, mu_iv = {}, {}
+    for d in DT_DEPTHS:
+        m = DecisionTreeRegressor(max_depth=d, min_samples_leaf=DT_MIN_LEAF, random_state=0).fit(Xi, yi)
+        mu_iv[d] = m.predict(Xv)
+        loss[d] = float(np.mean((yv - mu_iv[d]) ** 2))
+    best = min(loss, key=loss.get)
+    s2 = stock_s2(yv, mu_iv[best], iv["stock_id"])
+    p_out = Prep(cols).fit(tr)
+    m = DecisionTreeRegressor(max_depth=best, min_samples_leaf=DT_MIN_LEAF, random_state=0).fit(
+        p_out(tr).to_numpy(), np.log(tr["y"].to_numpy()))
+    info = {"depth": best, "inner_loss": loss, "leaves": int(m.get_n_leaves()), "n_features": len(cols) + 1}
+    return {"mu": m.predict(p_out(va).to_numpy()), "s2": s2_for(s2, va["stock_id"]), "info": info}
 
 
 def fit_rf(tr, va, inner, set_name):
@@ -591,8 +676,9 @@ MODELS = {
     "har_log": fit_har_log,
     "har_fe": fit_har_fe,
     **{k: (lambda tr, va, inner, set_name, _k=k: fit_linear(tr, va, inner, set_name, kind=_k)) for k in LINEAR},
-    **{k: (lambda tr, va, inner, set_name, _k=k: fit_boost(tr, va, inner, set_name, lib=_k)) for k in ("lgb", "xgb", "cat")},
+    "tree": fit_tree,
     "rf": fit_rf,
+    **{k: (lambda tr, va, inner, set_name, _k=k: fit_boost(tr, va, inner, set_name, lib=_k)) for k in ("lgb", "xgb", "cat")},
 }
 
 
@@ -607,5 +693,5 @@ if __name__ == "__main__":
     for s in a.sets:
         for name in a.models:
             t = time.time()
-            cv_run(name, s, force=a.force)
+            fit_cv(name, s, force=a.force)
             print(f"done {name} {s} in {time.time() - t:.0f} s", flush=True)

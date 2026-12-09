@@ -25,10 +25,8 @@ import json
 import numpy as np
 import pandas as pd
 
-from src.params import (CACHE_DIR, SPLIT_SEED, VOL_FLOOR, HORIZONS, K_NEIGHBORS, PCA_VAR, PCA_MAX,
+from src.params import (SETC_DIR, SPLIT_SEED, VOL_FLOOR, HORIZONS, K_NEIGHBORS, PCA_VAR, PCA_MAX,
                         CLUSTER_K, SEED)
-
-SETC_DIR = CACHE_DIR / "setc"
 
 
 def log_matrix(df, col):

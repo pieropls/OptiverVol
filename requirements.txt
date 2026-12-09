@@ -13,3 +13,5 @@ arch==9.0.0
 matplotlib==3.11.2
 ipykernel==7.4.0
 nbconvert==7.17.2
+optuna==5.0.0
+shap==0.54.1
