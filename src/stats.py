@@ -65,12 +65,15 @@ def dm(oof_a, oof_b, metric):
 
     d = loss_a - loss_b per row, averaged within each time_id (stocks of one window share a
     market state), then t = mean(D) / (sd(D) / sqrt(G)) across the G time_ids; two-sided normal
-    p-value. Negative t: a has the lower loss.
+    p-value. Negative t: a has the lower loss. Forecasts equal up to rounding (every |D| < 1e-12, e.g.
+    HAR-FE and OLS on A, which coincide by Frisch-Waugh-Lovell) give t = 0 and p = 1.
     """
     a = oof_a.sort_values(["stock_id", "time_id"]).reset_index(drop=True)
     b = oof_b.sort_values(["stock_id", "time_id"]).reset_index(drop=True)
     assert (a[["stock_id", "time_id"]].to_numpy() == b[["stock_id", "time_id"]].to_numpy()).all()
     D = time_losses(a, metric) - time_losses(b, metric)
+    if D.abs().max() < 1e-12:
+        return {"mean_diff": float(D.mean()), "t": 0.0, "p": 1.0, "n_time_ids": len(D)}
     t = D.mean() / (D.std(ddof=1) / np.sqrt(len(D)))
     return {"mean_diff": float(D.mean()), "t": float(t), "p": float(erfc(abs(t) / sqrt(2))), "n_time_ids": len(D)}
 
@@ -162,7 +165,7 @@ def shapley_split(grid, simple, flexible, metric="rmspe", low="A", high="C"):
     s_lo, s_hi, f_lo, f_hi = g[(simple, low)], g[(simple, high)], g[(flexible, low)], g[(flexible, high)]
     info = 0.5 * ((s_hi - s_lo) + (f_hi - f_lo))
     model = 0.5 * ((f_lo - s_lo) + (f_hi - s_hi))
-    return {"total": f_hi - s_lo, "information": info, "model": model,
+    return {"total": f_hi - s_lo, "information": info, "model_class": model,
             "information_share": info / (info + model) if info + model != 0 else np.nan}
 
 
@@ -201,9 +204,9 @@ def model_table(model):
         d = dmt.loc[(m, s)]
 
         def t(col):
-            return round(float(d[col]), 2) if col in d and pd.notna(d[col]) else "—"
+            return f"{float(d[col]):.2f}" if col in d and pd.notna(d[col]) else "—"
         member = "/".join("in" if mc.loc[(m, s), f"{x}_in_mcs"] else "out" for x in METRICS)
-        rows[label] = {"CV RMSPE": round(grid.loc[(m, s), "rmspe"], 4), "CV QLIKE": round(grid.loc[(m, s), "qlike"], 4),
+        rows[label] = {"CV RMSPE": f"{grid.loc[(m, s), 'rmspe']:.4f}", "CV QLIKE": f"{grid.loc[(m, s), 'qlike']:.4f}",
                        "DM t vs HAR": t("vs_har_t"), "DM t vs previous set": t("vs_previous_t"),
                        "DM t vs OLS (same set)": t("vs_ols_t"), "90% MCS (RMSPE/QLIKE)": member,
                        "Test RMSPE": "—", "Test QLIKE": "—"}
@@ -283,9 +286,83 @@ def versus(model):
             r[f"{metric.upper()}"] = round(v, 4)
             for name, ref in (("HAR", ("har", "A")), ("HAR-FE", ("har_fe", "A")), ("OLS same set", ("ols", s)),
                               ("best", best[metric])):
-                r[f"{metric.upper()} vs {name} (%)"] = round(100 * (v / grid.loc[ref, metric] - 1), 2)
+                r[f"{metric.upper()} vs {name} (%)"] = round(100 * (v / grid.loc[ref, metric] - 1), 2) + 0.0
         rows[label] = r
     for metric in METRICS:
         m, s = best[metric]
         print(f"best cell on {metric.upper()}: {NAMES[m]} on {s} ({grid.loc[(m, s), metric]:.4f})")
     return pd.DataFrame(rows).T
+
+
+def gain_over_ols():
+    """Every non-benchmark model against OLS on the same set: relative gap (%) and DM t, both metrics
+    (negative: the model beats OLS). Tuned rows are labelled "C, tuned"."""
+    grid = pd.read_csv(RESULTS_DIR / "cv_scores.csv").set_index(["model", "set"])
+    dmt = pd.read_csv(RESULTS_DIR / "dm_cv.csv").set_index(["model", "set", "metric"])
+    rows = []
+    for (m, s), r in grid.iterrows():
+        if m in BENCHMARKS or m == "ols":
+            continue
+        for metric in METRICS:
+            rows.append({"family": MODEL_LIST[m.removesuffix("_tuned")][1], "model": NAMES[m.removesuffix("_tuned")],
+                         "set": "C, tuned" if m.endswith("_tuned") else s, "metric": metric,
+                         "gap_pct": 100 * (r[metric] / grid.loc[("ols", s), metric] - 1),
+                         "dm_t": dmt.loc[(m, s, metric), "vs_ols_t"]})
+    return pd.DataFrame(rows)
+
+
+def gain_path(steps):
+    """Where the gain over HAR comes from: steps [(model, set, label), ...] from HAR to the best model;
+    for each step its scores, the change from the previous step, the share of the total RMSPE change
+    and the DM t of the step against the previous one."""
+    from src.models import load_oof
+    oofs = [load_oof(m, s) for m, s, _ in steps]
+    sc = [scores(o) for o in oofs]
+    total = sc[-1]["rmspe"] - sc[0]["rmspe"]
+    rows = []
+    for i, (m, s, label) in enumerate(steps):
+        r = {"step": label, "model": NAMES[m], "set": s, "RMSPE": sc[i]["rmspe"], "QLIKE": sc[i]["qlike"]}
+        if i:
+            r["RMSPE change"] = sc[i]["rmspe"] - sc[i - 1]["rmspe"]
+            r["share of total RMSPE gain"] = r["RMSPE change"] / total
+            r["DM t vs previous step (RMSPE)"] = dm(oofs[i], oofs[i - 1], "rmspe")["t"]
+            r["QLIKE change"] = sc[i]["qlike"] - sc[i - 1]["qlike"]
+            r["DM t vs previous step (QLIKE)"] = dm(oofs[i], oofs[i - 1], "qlike")["t"]
+        rows.append(r)
+    return pd.DataFrame(rows).set_index("step")
+
+
+def _row_order():
+    keys = [(m, s) for m in MODEL_LIST for s in (("A",) if m in BENCHMARKS else GRID_SETS)]
+    names = list(dict.fromkeys(NAMES[m] for m, _ in keys))
+    return names + [NAMES[f"{m}_tuned"] for m in TUNED]
+
+
+def grid_table(values=("rmspe", "qlike"), source="cv_scores"):
+    """The comparison grid from results/: one row per model (tuned variants as their own rows), one
+    column per (metric, set)."""
+    g = pd.read_csv(RESULTS_DIR / f"{source}.csv")
+    g["name"] = g["model"].map(NAMES)
+    t = g.pivot_table(index="name", columns="set", values=list(values))
+    t = t.reindex([n for n in _row_order() if n in t.index])
+    t.columns = pd.MultiIndex.from_tuples([(v.upper(), s) for v, s in t.columns])
+    return t[[(v.upper(), s) for v in values for s in GRID_SETS if (v.upper(), s) in t.columns]]
+
+
+def dm_grid(column, metric="rmspe"):
+    """DM t-statistics of results/dm_cv.csv as a model x set table (column: vs_har_t, vs_previous_t, vs_ols_t)."""
+    d = pd.read_csv(RESULTS_DIR / "dm_cv.csv")
+    d = d[d["metric"] == metric].copy()
+    d["name"] = d["model"].map(NAMES)
+    t = d.pivot_table(index="name", columns="set", values=column)
+    return t.reindex([n for n in _row_order() if n in t.index])
+
+
+def mcs_grid():
+    """MCS p-values (RMSPE, QLIKE) as a model x set table; a cell is in the 90% MCS when p > 0.10."""
+    m = pd.read_csv(RESULTS_DIR / "mcs_cv.csv")
+    m["name"] = m["model"].map(NAMES)
+    t = m.pivot_table(index="name", columns="set", values=["rmspe_mcs_p", "qlike_mcs_p"])
+    t = t.reindex([n for n in _row_order() if n in t.index])
+    t.columns = pd.MultiIndex.from_tuples([(v.split("_")[0].upper(), s) for v, s in t.columns])
+    return t[[(v, s) for v in ("RMSPE", "QLIKE") for s in GRID_SETS if (v, s) in t.columns]]

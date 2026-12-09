@@ -775,18 +775,16 @@ def rf_diagnostics(set_name, k=0):
         d = json.loads(path.read_text())
         return pd.DataFrame(d["curve"]), pd.Series(d["importance"]), d["leaves"]
     from sklearn.ensemble import RandomForestRegressor
-    from sklearn.ensemble._forest import _generate_sample_indices, _get_n_samples_bootstrap
     tr, _, _ = fold_frames(k, set_name)
     p = Prep(set_columns(set_name, tr)).fit(tr)
     X, logy = p(tr), np.log(tr["y"].to_numpy())
     m = RandomForestRegressor(**RF_PARAMS).fit(X.to_numpy(), logy)
     Xa = X.to_numpy(np.float32)
     n = len(Xa)
-    nb = _get_n_samples_bootstrap(n, m.max_samples)
     s, c, curve = np.zeros(n), np.zeros(n), []
-    for j, est in enumerate(m.estimators_):
+    for j, (est, inbag) in enumerate(zip(m.estimators_, m.estimators_samples_)):
         oob = np.ones(n, bool)
-        oob[_generate_sample_indices(est.random_state, n, nb)] = False
+        oob[inbag] = False
         s[oob] += est.predict(Xa[oob])
         c[oob] += 1
         have = c > 0
@@ -810,6 +808,16 @@ def booster_size(model, set_name, k=0):
         d = m.trees_to_dataframe()
         return int(d["Tree"].nunique()), int((d["Feature"] == "Leaf").sum())
     return int(m.tree_count_), int(m.tree_count_ * 2 ** int(m.get_all_params()["depth"]))
+
+
+def lgb_depths(model, set_name, k=0):
+    """Leaves and depth of every tree of the fold-k LightGBM refit (leaf-wise growth)."""
+    m = load_booster(model, set_name, k, "lgb")
+
+    def depth(node):
+        return 0 if "leaf_index" in node else 1 + max(depth(node["left_child"]), depth(node["right_child"]))
+    t = m.dump_model()["tree_info"]
+    return pd.DataFrame({"leaves": [x["num_leaves"] for x in t], "depth": [depth(x["tree_structure"]) for x in t]})
 
 
 def n_parameters(model, set_name, k=0):

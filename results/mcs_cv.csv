@@ -6,6 +6,9 @@ har_fe,A,0.0,False,0.0,False
 ols,A,0.0,False,0.0,False
 ols,B,0.0,False,0.0,False
 ols,C,0.789,True,0.0,False
+wls,A,0.0,False,0.0018,False
+wls,B,0.0,False,0.0376,False
+wls,C,0.0,False,0.0376,False
 ridge,A,0.0,False,0.0,False
 ridge,B,0.0,False,0.0,False
 ridge,C,0.789,True,0.0,False
@@ -18,12 +21,9 @@ enet,C,0.789,True,0.0,False
 glasso,A,0.0,False,0.0,False
 glasso,B,0.0,False,0.0,False
 glasso,C,0.789,True,0.0,False
-wls,A,0.0,False,0.0054,False
-wls,B,0.0,False,0.0672,False
-wls,C,0.0,False,0.0732,False
-lasso_lev,A,0.0,False,0.0054,False
-lasso_lev,B,0.0,False,0.0672,False
-lasso_lev,C,0.0,False,0.0732,False
+tree,A,0.0,False,0.0,False
+tree,B,0.0,False,0.0,False
+tree,C,0.0,False,0.0,False
 rf,A,0.0,False,0.0,False
 rf,B,0.0,False,0.0,False
 rf,C,0.0044,False,0.0,False
@@ -35,7 +35,7 @@ lgb,B,0.0,False,0.0,False
 lgb,C,0.5812,True,0.0,False
 cat,A,0.0,False,0.0,False
 cat,B,0.0,False,0.0,False
-cat,C,0.8254,True,0.0098,False
+cat,C,0.8254,True,0.005,False
 mlp,A,0.0,False,0.0,False
 mlp,B,0.0,False,0.0,False
 mlp,C,1.0,True,1.0,True
