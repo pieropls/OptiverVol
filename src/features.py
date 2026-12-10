@@ -295,3 +295,73 @@ def sign_counts(n_jobs=8):
             {1: "sign +1", -1: "sign -1", 0: "sign 0"}), fill_value=0)
     out = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(one)(s) for s in data.stock_ids())
     return pd.concat(out, axis=1).sum(axis=1)
+
+
+# ----------------------------------------------------------------------------------------------
+# Window paths on 5-second bins (models/neural/gru)
+# ----------------------------------------------------------------------------------------------
+SEQ_CHANNELS = ("r_wap1", "r_wap_star", "spread", "log_depth1", "imb1", "trade_size", "trade_count")
+SEQ_PATH = CACHE_DIR / "seq" / "paths.npy"         # float32 (n_windows, 120, 7), CV windows only
+SEQ_INDEX = CACHE_DIR / "seq" / "index.parquet"    # stock_id, time_id of each row of paths.npy
+
+
+def stock_paths(stock_id, keep):
+    """(time_ids, float32 array (n, 120, 7)) of one stock's windows whose time_id is in `keep` (the CV time_ids).
+
+    Only the rows of those windows are read. Per 5-second bin: the log return of WAP1 and of WAP* from the end of the
+    previous bin (second 0 for the first bin) to the end of this one; the time-weighted spread, log depth1 and imb1 over
+    the bin's seconds; log(1 + size) and log(1 + order count) of the bin's trades. The book state is forward-filled on
+    the 1-second grid, and back-filled from the first row before it.
+    """
+    from src.params import SEQ_BIN, CLEAN_BOOK_DIR, CLEAN_TRADE_DIR
+    flt = [("time_id", "in", sorted(int(t) for t in keep))]
+    book = pd.read_parquet(CLEAN_BOOK_DIR / f"stock_{stock_id}.parquet", filters=flt)
+    trades = pd.read_parquet(CLEAN_TRADE_DIR / f"stock_{stock_id}.parquet", filters=flt)
+    time_ids, row = window_index(book)
+    n, steps = len(time_ids), N_SECONDS // SEQ_BIN
+    pos = grid_positions(row, book["seconds_in_bucket"].to_numpy(), n)
+    first = pos[np.arange(n), np.argmax(pos >= 0, axis=1)]         # first book row of each window
+    pos = np.where(pos >= 0, pos, first[:, None])
+    f = {c: book[c].to_numpy(np.float64) for c in PRICE_COLS + SIZE_COLS}
+    d1 = f["bid_size1"] + f["ask_size1"]
+    mid = (f["bid_price1"] + f["ask_price1"]) / 2
+    out = np.zeros((n, steps, len(SEQ_CHANNELS)), dtype=np.float32)
+    for j, price in enumerate((wap(book, 1), wap_star(book))):
+        logp = on_grid(np.log(price), pos)
+        ends = logp[:, SEQ_BIN - 1::SEQ_BIN]
+        out[:, :, j] = ends - np.concatenate([logp[:, :1], ends[:, :-1]], axis=1)
+    for j, v in ((2, (f["ask_price1"] - f["bid_price1"]) / mid), (3, d1), (4, np.abs(f["bid_size1"] - f["ask_size1"]) / d1)):
+        g = on_grid(v, pos).reshape(n, steps, SEQ_BIN).mean(axis=2)
+        out[:, :, j] = np.log(g) if j == 3 else g
+    trow = np.searchsorted(time_ids, trades["time_id"].to_numpy())
+    assert np.isin(trades["time_id"].to_numpy(), time_ids).all(), f"trades without book, stock {stock_id}"
+    tbin = trades["seconds_in_bucket"].to_numpy() // SEQ_BIN
+    for j, c in ((5, "size"), (6, "order_count")):
+        s = np.zeros((n, steps))
+        np.add.at(s, (trow, tbin), trades[c].to_numpy(np.float64))
+        out[:, :, j] = np.log1p(s)
+    assert np.isfinite(out).all(), f"non-finite path value, stock {stock_id}"
+    return time_ids, out
+
+
+def build_paths(n_jobs=8):
+    """cache/seq/paths.npy and index.parquet for the CV windows; test windows are never read."""
+    cv = data.cv_frame()[KEYS]
+    keep = set(cv["time_id"].unique())
+    stocks = data.stock_ids()
+    res = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(stock_paths)(s, keep) for s in stocks)
+    idx = pd.concat([pd.DataFrame({"stock_id": s, "time_id": t}) for s, (t, _) in zip(stocks, res)], ignore_index=True)
+    arr = np.concatenate([a for _, a in res])
+    assert len(idx) == len(cv) and len(idx.merge(cv, on=KEYS)) == len(cv), "paths do not match the CV windows"
+    SEQ_PATH.parent.mkdir(parents=True, exist_ok=True)
+    np.save(SEQ_PATH, arr)
+    data.assert_closed(idx.merge(data.cv_frame()[KEYS + ["fold"]], on=KEYS)).to_parquet(SEQ_INDEX, index=False)
+    return idx, arr
+
+
+def load_paths(frame):
+    """Rows of paths.npy in the order of `frame` (stock_id, time_id)."""
+    idx = pd.read_parquet(SEQ_INDEX, columns=KEYS).reset_index().rename(columns={"index": "row"})
+    rows = frame[KEYS].merge(idx, on=KEYS, how="left", validate="one_to_one")["row"]
+    assert rows.notna().all(), "window without a path"
+    return np.load(SEQ_PATH, mmap_mode="r")[rows.to_numpy(np.int64)]

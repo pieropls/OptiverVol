@@ -87,6 +87,12 @@ MLP_PARAMS = dict(hidden=(256, 128, 64), dropout=0.1, lr=1e-3, weight_decay=1e-5
 # ----------------------------------------------------------------------------------------------
 TUNE_TRIALS = 40
 MLP_TUNE_TRIALS = 20
+
+# GRU on the window paths (models/neural/gru, R13): 120 steps of 5 seconds, 7 channels, plus stock_rvbar.
+# One seed; same protocol as the MLP (early stopping on the inner fold, refit for round(1.2 x best epoch)).
+SEQ_BIN = 5
+GRU_PARAMS = dict(hidden=64, layers=2, lr=1e-3, weight_decay=1e-5, batch=1024, max_epochs=30, patience=5, seed=1,
+                  threads=8)
 TUNE_SEED = 20261209
 TUNE_SPACE = {
     "lgb": {"learning_rate": ("log", 0.02, 0.3), "num_leaves": ("int_log", 7, 255),
@@ -168,6 +174,7 @@ SETS = {
     "B": _B,
     "C": _B + list(SETC_TOOLS),
     "S": [],                                               # the stock level alone (features/A)
+    "P": [],                                               # window paths, no tabular features (models/neural/gru)
     "B_noL2": [g for g in _B if g != "L2"],                # features/B
     **{f"B_{t}": _B + [t] for t in SETC_TOOLS},            # features/C ablation
 }
@@ -195,6 +202,10 @@ MODEL_LIST = {
 }
 BENCHMARKS = ("naive", "har", "har_log", "har_fe")
 TUNED = ("lgb", "xgb", "cat", "mlp")                     # tuned on C in evaluation/tuning
+# Models on their own input instead of the sets A, B, C: key -> (display name, family, notebook folder). They join
+# the grid as untuned cells on PATH_SET (results/*_cv.csv, evaluation/comparison) once their OOF file exists.
+PATH_MODELS = {"gru": ("GRU", "neural", "models/neural/gru")}
+PATH_SET = "P"                                           # the window paths (features.build_paths)
 
 # Model transforms (applied in models.py)
 LOG_COLS = names("vol", VOL_FEATS) + names("book", ["spread", "gap"])

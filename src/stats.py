@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.data import assert_closed
-from src.params import SEED, MODEL_LIST, BENCHMARKS, TUNED, GRID_SETS, RESULTS_DIR
+from src.params import SEED, MODEL_LIST, BENCHMARKS, TUNED, GRID_SETS, RESULTS_DIR, PATH_MODELS, PATH_SET
 
 METRICS = ("rmspe", "qlike")
 FORECAST = {"rmspe": "yhat_rmspe", "qlike": "yhat_qlike"}
@@ -98,15 +98,19 @@ def mcs(oofs, metric, size=0.10, reps=5000, block_size=1, seed=SEED):
 NAMES = {k: v[0] for k, v in MODEL_LIST.items()}
 NAMES.update({f"{k}_tuned": f"{NAMES[k]}, tuned" for k in TUNED})
 NAMES["lasso_lev"] = "Lasso (levels)"
+NAMES.update({k: v[0] for k, v in PATH_MODELS.items()})
+FAMILY = {k: v[1] for k, v in {**MODEL_LIST, **PATH_MODELS}.items()}
 PREVIOUS = {"B": "A", "C": "B"}
 
 
 def grid_keys(tuned=True):
-    """(model, set) cells of the grid: benchmarks on A, the other models on A, B, C, tuned models on C."""
+    """(model, set) cells of the grid: benchmarks on A, the other models on A, B, C, tuned models on C, and the
+    path models (untuned) on PATH_SET."""
     from src.models import oof_path
     keys = [(m, s) for m in MODEL_LIST for s in (("A",) if m in BENCHMARKS else GRID_SETS)]
     if tuned:
         keys += [(f"{m}_tuned", "C") for m in TUNED if oof_path(f"{m}_tuned", "C").exists()]
+    keys += [(m, PATH_SET) for m in PATH_MODELS if oof_path(m, PATH_SET).exists()]
     return keys
 
 
@@ -119,7 +123,7 @@ def grid_oofs(tuned=True):
 def score_grid(oofs):
     """One row per (model, set): pooled RMSPE and QLIKE, the number of OOF rows and the family."""
     rows = [{"model": m, "set": s, **scores(o), "rows": len(o),
-             "family": MODEL_LIST[m.removesuffix("_tuned")][1]} for (m, s), o in oofs.items()]
+             "family": FAMILY[m.removesuffix("_tuned")]} for (m, s), o in oofs.items()]
     return pd.DataFrame(rows)
 
 
@@ -269,6 +273,37 @@ def split_stability_tables():
     return t1, t2
 
 
+def write_gru_results():
+    """results/gru_cv.csv: the GRU on the window paths (set P, models/neural/gru) against the grid, one row per metric:
+    score; relative gap (%) and DM t against HAR, OLS on B, the MLP on B and the best other untuned cell; the 90% MCS
+    p-value and membership over the untuned cells and over the whole grid (from mcs_cv.csv, where the GRU is a cell).
+    Set B is the reference: the paths carry window information only, like B, and no cross-section. Run after
+    write_cv_results."""
+    from src.models import load_oof
+    key = ("gru", PATH_SET)
+    grid = pd.read_csv(RESULTS_DIR / "cv_scores.csv").set_index(["model", "set"])
+    mc = pd.read_csv(RESULTS_DIR / "mcs_cv.csv").set_index(["model", "set"])
+    assert key in grid.index and key in mc.index, "run write_cv_results after the GRU"
+    gru = load_oof(*key)
+    others = grid[~grid.index.get_level_values("model").str.endswith("_tuned")].drop(index=key)
+    rows = []
+    for metric in METRICS:
+        refs = {"har": ("har", "A"), "ols_B": ("ols", "B"), "mlp_B": ("mlp", "B"), "best_untuned": others[metric].idxmin()}
+        r = {"model": key[0], "set": key[1], "metric": metric, "score": grid.loc[key, metric],
+             "best_untuned": "{} {}".format(*refs["best_untuned"])}
+        for name, ref in refs.items():
+            r[f"vs_{name}_pct"] = 100 * (grid.loc[key, metric] / grid.loc[ref, metric] - 1)
+            r[f"vs_{name}_t"] = dm(gru, load_oof(*ref), metric)["t"]
+        r["mcs_p"] = float(mc.loc[key, f"{metric}_mcs_p_untuned"])
+        r["in_mcs"] = bool(mc.loc[key, f"{metric}_in_mcs_untuned"])
+        r["mcs_p_all"] = float(mc.loc[key, f"{metric}_mcs_p"])
+        r["in_mcs_all"] = bool(mc.loc[key, f"{metric}_in_mcs"])
+        rows.append(r)
+    out = pd.DataFrame(rows)
+    out.to_csv(RESULTS_DIR / "gru_cv.csv", index=False)
+    return out
+
+
 def model_table(model):
     """Results section of a model notebook: rows A, B, C (and "C, tuned"), from results/*_cv.csv.
     DM t-statistics are on RMSPE (negative: this row has the lower loss)."""
@@ -396,7 +431,7 @@ def gain_over_ols():
     dmt = pd.read_csv(RESULTS_DIR / "dm_cv.csv").set_index(["model", "set", "metric"])
     rows = []
     for (m, s), r in grid.iterrows():
-        if m in BENCHMARKS or m == "ols":
+        if m in BENCHMARKS or m == "ols" or m in PATH_MODELS:
             continue
         for metric in METRICS:
             rows.append({"family": MODEL_LIST[m.removesuffix("_tuned")][1], "model": NAMES[m.removesuffix("_tuned")],
@@ -430,7 +465,7 @@ def gain_path(steps):
 def _row_order():
     keys = [(m, s) for m in MODEL_LIST for s in (("A",) if m in BENCHMARKS else GRID_SETS)]
     names = list(dict.fromkeys(NAMES[m] for m, _ in keys))
-    return names + [NAMES[f"{m}_tuned"] for m in TUNED]
+    return names + [NAMES[f"{m}_tuned"] for m in TUNED] + [NAMES[m] for m in PATH_MODELS]
 
 
 def grid_table(values=("rmspe", "qlike"), source="cv_scores"):
@@ -441,7 +476,7 @@ def grid_table(values=("rmspe", "qlike"), source="cv_scores"):
     t = g.pivot_table(index="name", columns="set", values=list(values))
     t = t.reindex([n for n in _row_order() if n in t.index])
     t.columns = pd.MultiIndex.from_tuples([(v.upper(), s) for v, s in t.columns])
-    return t[[(v.upper(), s) for v in values for s in GRID_SETS if (v.upper(), s) in t.columns]]
+    return t[[(v.upper(), s) for v in values for s in GRID_SETS + (PATH_SET,) if (v.upper(), s) in t.columns]]
 
 
 def dm_grid(column, metric="rmspe"):
@@ -460,4 +495,4 @@ def mcs_grid():
     t = m.pivot_table(index="name", columns="set", values=["rmspe_mcs_p", "qlike_mcs_p"])
     t = t.reindex([n for n in _row_order() if n in t.index])
     t.columns = pd.MultiIndex.from_tuples([(v.split("_")[0].upper(), s) for v, s in t.columns])
-    return t[[(v, s) for v in ("RMSPE", "QLIKE") for s in GRID_SETS if (v, s) in t.columns]]
+    return t[[(v, s) for v in ("RMSPE", "QLIKE") for s in GRID_SETS + (PATH_SET,) if (v, s) in t.columns]]
