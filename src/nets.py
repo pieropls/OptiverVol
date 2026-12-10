@@ -101,9 +101,9 @@ def predict(net, X):
         return net(_tensor(X)).numpy().astype(float)
 
 
-def fit_mlp(tr, va, inner, set_name, params=None):
+def fit_mlp(tr, va, inner, set_name, params=None, seeds=None):
     """Inner fit per seed (early stopping, s2), then the refit on 4 folds; seeds averaged.
-    `params` is a tuning configuration (mlp_tuned)."""
+    `params` is a tuning configuration (mlp_tuned); `seeds` defaults to MLP_PARAMS["seeds"]."""
     P = config(params)
     cols = models.set_columns(set_name, tr, linear=True)
     it, iv = tr[~inner], tr[inner]
@@ -114,7 +114,7 @@ def fit_mlp(tr, va, inner, set_name, params=None):
     ci, co = yi.mean(), yo.mean()                     # target centered with the training mean
     yv = np.log(iv["y"].to_numpy())
     mu_iv, mu_va, states, info = [], [], [], {"seeds": [], "n_features": Xi.shape[1]}
-    for seed in MLP_PARAMS["seeds"]:
+    for seed in (seeds or MLP_PARAMS["seeds"]):
         t0 = time.time()
         net, best, curve = train(Xi, yi - ci, seed, Xv=Xv, yv=yv - ci, P=P)
         mu_iv.append(predict(net, Xv) + ci)
@@ -187,6 +187,14 @@ def fit_mlp_tuned(tr, va, inner, set_name):
 models.MODELS["mlp_tuned"] = fit_mlp_tuned
 
 
+def fit_mlp1(tr, va, inner, set_name):
+    """The MLP with its first seed only (split stability, evaluation/robustness)."""
+    return fit_mlp(tr, va, inner, set_name, seeds=MLP_PARAMS["seeds"][:1])
+
+
+models.MODELS["mlp1"] = fit_mlp1
+
+
 class MLPObjective:
     """One network (seed 1) on the nested tuning split: params -> (objective, best epoch)."""
 
@@ -224,6 +232,12 @@ if __name__ == "__main__":
     if sys.argv[1] == "permutation":         # permutation importance by group, set C
         from src import evaluation
         evaluation.save_permutation(evaluation.permutation_groups("mlp", mlp_predictor))
+        sys.exit()
+    if sys.argv[1] == "stability":           # split stability: the 1-seed MLP on C, main partition and PARTITION_SEEDS
+        from src.params import PARTITION_SEEDS
+        for scheme in ["random"] + [f"part{p}" for p in PARTITION_SEEDS]:
+            models.fit_cv("mlp1", "C", scheme=scheme)
+            print(f"stability: mlp1 C {scheme} done", flush=True)
         sys.exit()
     if sys.argv[1] == "size":                # training size, set C
         from src import evaluation

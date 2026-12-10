@@ -113,6 +113,12 @@ TRAIN_FRACTIONS = (0.005, 0.01, 0.02, 0.05, 0.10, 0.25, 0.50, 1.0)
 # Robustness (evaluation/robustness): purge at the block boundaries, KNN exclusion radii
 PURGE = 10
 KNN_EXCLUDE = (10, 50, 200)
+# Stability across splits (evaluation/robustness, task 02b): 5 more partitions of the CV time_ids into 5 folds,
+# and 1,000 random subsets of as many windows as the test set has (766) to see what a test of that size can resolve.
+PARTITION_SEEDS = (1, 2, 3, 4, 5)
+SUBSET_DRAWS = 1000
+SUBSET_SIZE = 766
+SUBSET_SEED = 20261209
 
 # Linear family: penalty grids (features standardized on the training rows)
 N_LAMBDAS = 40

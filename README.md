@@ -105,7 +105,7 @@ OptiverRVP/
 │   ├── training_size/              learning curves on C: when regularization and flexibility pay
 │   ├── tuning/                     grid, random and Bayesian search for the boosters and the MLP
 │   ├── interpretability/           TreeSHAP and permutation importance
-│   ├── robustness/                 recovered time order, blocked CV, neighbor exclusion
+│   ├── robustness/                 recovered time order, blocked CV, neighbor exclusion, other splits
 │   └── test/                       the test procedure (skeleton until the test set is opened)
 ├── src/                            all the code; notebooks only call it
 │   ├── params.py  data.py  features.py  cross.py  models.py  nets.py  evaluation.py  stats.py  plots.py
@@ -214,6 +214,7 @@ Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% te
 - **Blocked folds are harder, the gains over HAR hold.** On 5 contiguous blocks of the recovered order (10 windows purged at each boundary) every model is worse (HAR 0.3331 → 0.3405, OLS C 0.2246 → 0.2427, MLP C 0.2229 → 0.2447), every cell still beats HAR (DM $t$ between −30.05 and −24.86) and the ranking is broadly the same (Spearman 0.830 on RMSPE, 0.952 on QLIKE).
 - **The top changes.** With blocked folds OLS on C is the best RMSPE cell; LightGBM and CatBoost on C are significantly worse than OLS ($t$ 3.95, 4.33) and set C no longer helps LightGBM over B ($t$ 0.12). Part of what the boosters take from set C under random folds is specific to the period they were trained on.
 - **The neighbors are market states, not calendar neighbors.** Excluding neighbors within $h$ = 200 positions of the recovered order keeps 65.21% of OLS's gain from B to C and 73.04% of LightGBM's.
+- **Other splits move the top, not the ladder.** On 5 more random partitions of the CV windows the steps HAR → OLS on A → B → C keep DM $t$ between −26.69 and −11.11, and a 766-window subset (the size of the test set) finds each of them significant in at least 99.72% of draws. On C no flexible model (LightGBM, CatBoost, a 1-seed MLP) beats OLS significantly on RMSPE in any partition, the first place changes, and a 766-window subset gets the sign of these gaps right in only 62.65% to 72.83% of draws: the test set can confirm the value of the information, not the ranking of the top cells.
 
 ## How to run
 
@@ -238,7 +239,7 @@ jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.kernel
     data/*.ipynb features/*/*.ipynb models/**/*.ipynb evaluation/*/*.ipynb
 ```
 
-Set C is built per fold on first use and cached in `cache/setc/`. Every model run is cached in `cache/oof/<model>__<set>.parquet` (stock_id, time_id, fold, y, mu, s2, yhat_rmspe, yhat_qlike) with its fitted models in `cache/models/`; the notebooks read those files and fit only what is missing. The evaluation notebooks' Run sections list their own commands (training size, SHAP, permutation importance, blocked CV).
+Set C is built per fold on first use and cached in `cache/setc/`. Every model run is cached in `cache/oof/<model>__<set>.parquet` (stock_id, time_id, fold, y, mu, s2, yhat_rmspe, yhat_qlike) with its fitted models in `cache/models/`; the notebooks read those files and fit only what is missing. The evaluation notebooks' Run sections list their own commands (training size, SHAP, permutation importance, blocked CV, other splits).
 
 ## Changes from the first version
 
@@ -258,7 +259,7 @@ This repository rebuilds [beat-the-har](https://github.com/Romain-Alm/beat-the-h
 | Split | seed 230 | seed 20261203; the test set is not opened |
 | Scores | mean of fold RMSPEs | RMSPE pooled over all out-of-fold rows, with DM tests and the MCS |
 | Benchmark | log HAR with fixed effects called "HAR" | HAR = the proposal's HAR in levels; HAR-log and HAR-FE named separately |
-| Evaluation | CV scores | adds training-size curves, SHAP and permutation importance, blocked CV on a recovered time order |
+| Evaluation | CV scores | adds training-size curves, SHAP and permutation importance, blocked CV on a recovered time order, stability across 6 partitions |
 
 The December 3 version of this repository had the same models and numbers (every CV cell is reproduced exactly) in eight numbered notebooks. It is now one folder per model with a common template, plus the decision tree, the ablation of set C, tuning, training size, interpretability and robustness.
 

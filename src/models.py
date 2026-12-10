@@ -221,11 +221,15 @@ def fold_frames(k, set_name, seed=SPLIT_SEED, scheme="random"):
     inner is a boolean array over the outer-train rows: True on the inner fold (k+1) mod 5.
     For set C, the mkt_* and stock_* columns fitted on the outer-train time_ids are merged in.
     scheme "blocked" replaces the folds by contiguous blocks of the recovered time order (purged);
-    "knnx<h>" keeps the folds and excludes neighbors within h positions (evaluation/robustness).
+    "knnx<h>" keeps the folds and excludes neighbors within h positions; "part<s>" uses the partition
+    data.make_cv_partition(s) of the same CV windows (evaluation/robustness).
     """
     if scheme == "blocked":
         from src import evaluation
         df = evaluation.blocked_frame(k)
+    elif scheme.startswith("part"):
+        from src import evaluation
+        df = evaluation.partition_frame(int(scheme[4:]))
     else:
         df = cv_data(seed)
     if uses_setc(set_name):

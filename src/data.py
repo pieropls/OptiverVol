@@ -187,6 +187,15 @@ def split_sha256(splits):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def make_cv_partition(seed):
+    """Another partition of the CV time_ids into folds 0..4 (evaluation/robustness, split stability): the CV time_ids
+    of the main split are permuted with `seed` and dealt round-robin, as in make_splits. The test time_ids keep
+    fold -1 and are not part of it. One row per CV time_id, sorted by time_id."""
+    cv_ids = np.sort(load_splits().query("fold >= 0")["time_id"].to_numpy())
+    perm = np.random.default_rng(seed).permutation(cv_ids)
+    return pd.DataFrame({"time_id": perm, "fold": np.arange(len(perm)) % N_FOLDS}).sort_values("time_id", ignore_index=True)
+
+
 def load_splits(seed=SPLIT_SEED):
     """Cached split (cache/splits_<seed>.parquet), created on first use."""
     path = CACHE_DIR / f"splits_{seed}.parquet"

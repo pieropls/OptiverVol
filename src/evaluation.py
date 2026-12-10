@@ -581,6 +581,34 @@ def blocked_frame(k):
     return df[~df["time_id"].isin(purged(k))].reset_index(drop=True)
 
 
+def partition_frame(seed):
+    """CV frame with the folds of data.make_cv_partition(seed) (split stability)."""
+    from src import models
+    df = models.cv_data().copy()
+    df["fold"] = data.make_cv_partition(seed).set_index("time_id")["fold"].reindex(df["time_id"]).to_numpy()
+    assert df["fold"].notna().all()
+    return data.assert_closed(df)
+
+
+# Split stability (task 02b): the same runs on the main partition and on PARTITION_SEEDS. The MLP runs with one seed
+# ("mlp1", src.nets) in its own process, on the main partition too, so that all six partitions compare like with like.
+STABILITY_RUNS = [("har", "A"), ("ols", "A"), ("ols", "B"), ("ols", "C"), ("lgb", "C"), ("cat", "C")]
+STABILITY_PAIRS = [("mlp1", "C", "ols", "C"), ("cat", "C", "ols", "C"), ("lgb", "C", "ols", "C"),
+                   ("ols", "C", "ols", "B"), ("ols", "B", "ols", "A"), ("ols", "A", "har", "A")]
+
+
+def stability_runs(models_=None):
+    """STABILITY_RUNS on every partition of PARTITION_SEEDS (the main partition is already cached). OLS first, which
+    also builds set C for every partition and fold, then the boosters."""
+    from src import models
+    from src.params import PARTITION_SEEDS
+    runs = [r for r in STABILITY_RUNS if models_ is None or r[0] in models_]
+    for m, s in sorted(runs, key=lambda r: r[0] in ("lgb", "cat")):
+        for p in PARTITION_SEEDS:
+            models.fit_cv(m, s, scheme=f"part{p}")
+            print(f"stability: {m} {s} part{p} done", flush=True)
+
+
 BLOCKED_RUNS = [("har", "A"), ("har_fe", "A"), ("ols", "A"), ("ols", "B"), ("ols", "C"), ("lgb", "A"),
                 ("lgb", "B"), ("lgb", "C"), ("cat", "C"), ("mlp", "C")]
 KNNX_RUNS = [("ols", "C"), ("lgb", "C")]
@@ -641,6 +669,8 @@ if __name__ == "__main__":
             save_permutation(permutation_groups(m, ols_predictor if m == "ols" else booster_predictor(m)))
     elif cmd == "robustness":
         print(robustness_table())
+    elif cmd == "stability":                # python -m src.evaluation stability [ols har lgb cat]
+        stability_runs(args or None)
     elif cmd == "size":                     # python -m src.evaluation size ols ridge lasso enet lgb
         from src.params import TRAIN_FRACTIONS
         for frac in TRAIN_FRACTIONS:

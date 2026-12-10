@@ -177,7 +177,7 @@ def fold_features(k, seed=SPLIT_SEED, scheme="random"):
 
     scheme "random": the CV folds (fold<k>_<seed>.parquet). "blocked": contiguous blocks of the
     recovered time order with purged boundaries; "knnx<h>": the CV folds with neighbors within h
-    positions excluded (evaluation/robustness)."""
+    positions excluded; "part<s>": the folds of data.make_cv_partition(s) (evaluation/robustness)."""
     name = f"fold{k}_{seed}" if scheme == "random" else f"{scheme}_fold{k}"
     path = SETC_DIR / f"{name}.parquet"
     if not path.exists():
@@ -186,6 +186,8 @@ def fold_features(k, seed=SPLIT_SEED, scheme="random"):
         exclude = None
         if scheme == "blocked":
             df = evaluation.blocked_frame(k)
+        elif scheme.startswith("part"):
+            df = evaluation.partition_frame(int(scheme[4:]))
         else:
             df = data.cv_frame(seed)
             if scheme.startswith("knnx"):

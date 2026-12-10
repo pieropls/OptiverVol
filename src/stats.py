@@ -194,6 +194,81 @@ def write_cv_results(reps=5000):
     return grid
 
 
+STABILITY_LABELS = {"har": "HAR", "ols": "OLS", "lgb": "LightGBM", "cat": "CatBoost", "mlp1": "MLP (1 seed)"}
+
+
+def split_stability():
+    """Split stability (evaluation/robustness): results/split_stability.csv.
+
+    Partitions: "main" (the CV folds) and "part<s>" (data.make_cv_partition(s), s in PARTITION_SEEDS), same windows.
+    Rows with table == "model": pooled RMSPE and QLIKE of each run (evaluation.STABILITY_RUNS and the 1-seed MLP on C)
+    and its rank among the set-C models. Rows with table == "pair": the paired difference a - b of the pooled metric
+    and the DM t on per-time_id losses; then, over SUBSET_DRAWS random subsets of SUBSET_SIZE CV time_ids (as many as
+    the test set has), the share where the difference keeps its full-sample sign, the share with |DM t| > 1.96, and
+    the share with |DM t| > 1.96 and the full-sample sign. Uses the cached predictions only."""
+    from src import models
+    from src.evaluation import STABILITY_RUNS, STABILITY_PAIRS
+    from src.params import PARTITION_SEEDS, SUBSET_DRAWS, SUBSET_SIZE, SUBSET_SEED
+    runs = STABILITY_RUNS + [("mlp1", "C")]
+    parts = [("main", "random")] + [(f"part{s}", f"part{s}") for s in PARTITION_SEEDS]
+    rows = []
+    for part, scheme in parts:
+        oofs = {k: models.load_oof(*k, scheme=scheme).sort_values(["stock_id", "time_id"]).reset_index(drop=True)
+                for k in runs}
+        sc = {k: scores(o) for k, o in oofs.items()}
+        c_runs = [k for k in runs if k[1] == "C"]
+        for k in runs:
+            r = {"table": "model", "name": f"{STABILITY_LABELS[k[0]]} {k[1]}", "model": k[0], "set": k[1],
+                 "partition": part, "rmspe": sc[k]["rmspe"], "qlike": sc[k]["qlike"]}
+            for m in METRICS:
+                if k in c_runs:
+                    r[f"rank_c_{m}"] = 1 + sum(sc[j][m] < sc[k][m] for j in c_runs)
+            rows.append(r)
+        _, inv = np.unique(oofs[runs[0]]["time_id"].to_numpy(), return_inverse=True)
+        n = np.bincount(inv)
+        S = {(k, m): np.bincount(inv, weights=oof_losses(o, m)) for k, o in oofs.items() for m in METRICS}
+        rng = np.random.default_rng(SUBSET_SEED)
+        idx = np.array([rng.choice(len(n), SUBSET_SIZE, replace=False) for _ in range(SUBSET_DRAWS)])
+        for a, sa, b, sb in STABILITY_PAIRS:
+            r = {"table": "pair", "name": f"{STABILITY_LABELS[a]} {sa} − {STABILITY_LABELS[b]} {sb}", "partition": part}
+            for m in METRICS:
+                full = sc[(a, sa)][m] - sc[(b, sb)][m]
+                la, lb = S[((a, sa), m)], S[((b, sb), m)]
+                r[f"diff_{m}"] = full
+                r[f"dm_t_{m}"] = dm(oofs[(a, sa)], oofs[(b, sb)], m)["t"]
+                sign = np.sign((la - lb)[idx].sum(axis=1))            # sign of the pooled difference on each subset
+                D = (la / n - lb / n)[idx]                            # per-time_id mean loss differences
+                tt = D.mean(axis=1) / (D.std(axis=1, ddof=1) / np.sqrt(SUBSET_SIZE))
+                r[f"sign_kept_{m}"] = float(np.mean(sign == np.sign(full)))
+                r[f"significant_{m}"] = float(np.mean(np.abs(tt) > 1.96))
+                r[f"significant_same_sign_{m}"] = float(np.mean((np.abs(tt) > 1.96) & (np.sign(tt) == np.sign(full))))
+            rows.append(r)
+    out = pd.DataFrame(rows)
+    out.to_csv(RESULTS_DIR / "split_stability.csv", index=False)
+    return out
+
+
+def split_stability_tables():
+    """(per model, per pair) summaries over the partitions of results/split_stability.csv."""
+    d = pd.read_csv(RESULTS_DIR / "split_stability.csv")
+    m, p = d[d["table"] == "model"], d[d["table"] == "pair"]
+    t1 = m.groupby("name", sort=False).agg(**{f"{x} {f}": (x, f) for x in ("rmspe", "qlike") for f in ("mean", "std", "min", "max")})
+    t1.columns = [c.replace("rmspe", "RMSPE").replace("qlike", "QLIKE").replace("std", "sd") for c in t1.columns]
+    for x in ("rmspe", "qlike"):
+        ranks = m.dropna(subset=[f"rank_c_{x}"]).groupby("name", sort=False)[f"rank_c_{x}"].apply(
+            lambda r: " ".join(str(int(v)) for v in r))
+        t1[f"rank on C by partition ({x.upper()})"] = ranks.reindex(t1.index).fillna("")
+    agg = {}
+    for x in ("rmspe", "qlike"):
+        X = x.upper()
+        agg.update({f"{X} diff mean": (f"diff_{x}", "mean"), f"{X} diff sd": (f"diff_{x}", "std"),
+                    f"{X} DM t min": (f"dm_t_{x}", "min"), f"{X} DM t max": (f"dm_t_{x}", "max"),
+                    f"{X} 766: sign kept": (f"sign_kept_{x}", "mean"), f"{X} 766: |t| > 1.96": (f"significant_{x}", "mean"),
+                    f"{X} 766: significant, same sign": (f"significant_same_sign_{x}", "mean")})
+    t2 = p.groupby("name", sort=False).agg(**agg)
+    return t1, t2
+
+
 def model_table(model):
     """Results section of a model notebook: rows A, B, C (and "C, tuned"), from results/*_cv.csv.
     DM t-statistics are on RMSPE (negative: this row has the lower loss)."""
