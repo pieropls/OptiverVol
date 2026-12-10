@@ -169,7 +169,9 @@ def tuning_summary():
     with total wall-clock). Returns (trials, best)."""
     from src.params import RESULTS_DIR
     trials = pd.concat([pd.read_csv(p) for p in sorted(TUNE_DIR.glob("*.csv"))], ignore_index=True)
-    trials = trials[["model", "method", "trial", "objective", "best_iter", "seconds", "params"]]
+    # retimed: trial timed again alone because system sleep inflated its first wall-clock (objective unchanged)
+    trials["retimed"] = trials["retimed"].fillna(False).astype(bool) if "retimed" in trials else False
+    trials = trials[["model", "method", "trial", "objective", "best_iter", "seconds", "retimed", "params"]]
     trials.to_csv(RESULTS_DIR / "tuning_trials.csv", index=False)
     g = trials.groupby(["model", "method"])
     best = trials.loc[g["objective"].idxmin()].set_index(["model", "method"])

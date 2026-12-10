@@ -179,12 +179,17 @@ def shapley_table(grid, simple="ols", flexible=("tree", "rf", "xgb", "lgb", "cat
 
 
 def write_cv_results(reps=5000):
-    """Write results/cv_scores.csv, dm_cv.csv, mcs_cv.csv and shapley_cv.csv from the cached OOF files."""
+    """Write results/cv_scores.csv, dm_cv.csv, mcs_cv.csv (whole grid, and *_untuned: without the tuned rows)
+    and shapley_cv.csv from the cached OOF files."""
     oofs = grid_oofs()
     grid = score_grid(oofs)
     grid.to_csv(RESULTS_DIR / "cv_scores.csv", index=False)
     dm_table(oofs).to_csv(RESULTS_DIR / "dm_cv.csv", index=False)
-    mcs_table(oofs, reps=reps).to_csv(RESULTS_DIR / "mcs_cv.csv", index=False)
+    # MCS over the whole grid, and over the untuned cells only (the tuned CV scores are mildly optimistic)
+    mc = mcs_table(oofs, reps=reps)
+    untuned = mcs_table({k: o for k, o in oofs.items() if not k[0].endswith("_tuned")}, reps=reps)
+    untuned = untuned.rename(columns={c: f"{c}_untuned" for c in untuned.columns if c not in ("model", "set")})
+    mc.merge(untuned, on=["model", "set"], how="left").to_csv(RESULTS_DIR / "mcs_cv.csv", index=False)
     shapley_table(grid).to_csv(RESULTS_DIR / "shapley_cv.csv", index=False)
     return grid
 
@@ -271,11 +276,13 @@ def by_stock(oofs, metric="rmspe"):
 
 def versus(model):
     """Why it wins or loses: the model's CV RMSPE and QLIKE on each set, and the relative gap (%) to HAR,
-    HAR-FE, OLS on the same set and the best cell of the grid (negative: this model is better)."""
+    HAR-FE, OLS on the same set and the best untuned cell of the grid (negative: this model is better). The reference is
+    untuned because the tuned CV scores are mildly optimistic."""
     grid = pd.read_csv(RESULTS_DIR / "cv_scores.csv").set_index(["model", "set"])
     sets = ("A",) if model in BENCHMARKS else GRID_SETS
     cells = [(model, s, s) for s in sets] + [(f"{model}_tuned", "C", "C, tuned")]
-    best = {m: grid[m].idxmin() for m in METRICS}
+    untuned = grid[~grid.index.get_level_values("model").str.endswith("_tuned")]
+    best = {m: untuned[m].idxmin() for m in METRICS}
     rows = {}
     for m, s, label in cells:
         if (m, s) not in grid.index:
@@ -285,12 +292,12 @@ def versus(model):
             v = grid.loc[(m, s), metric]
             r[f"{metric.upper()}"] = round(v, 4)
             for name, ref in (("HAR", ("har", "A")), ("HAR-FE", ("har_fe", "A")), ("OLS same set", ("ols", s)),
-                              ("best", best[metric])):
+                              ("best untuned", best[metric])):
                 r[f"{metric.upper()} vs {name} (%)"] = round(100 * (v / grid.loc[ref, metric] - 1), 2) + 0.0
         rows[label] = r
     for metric in METRICS:
         m, s = best[metric]
-        print(f"best cell on {metric.upper()}: {NAMES[m]} on {s} ({grid.loc[(m, s), metric]:.4f})")
+        print(f"best untuned cell on {metric.upper()}: {NAMES[m]} on {s} ({grid.loc[(m, s), metric]:.4f})")
     return pd.DataFrame(rows).T
 
 
