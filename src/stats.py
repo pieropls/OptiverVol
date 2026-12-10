@@ -294,6 +294,19 @@ def versus(model):
     return pd.DataFrame(rows).T
 
 
+def gain_by_side(oof, ref, metric):
+    """Where `oof` gains on `ref`: the sum of row-loss differences (oof - ref, negative = gain) over rows
+    where ref's forecast is below y and over rows where it is above, with the share of rows below."""
+    a = oof.sort_values(["stock_id", "time_id"]).reset_index(drop=True)
+    b = ref.sort_values(["stock_id", "time_id"]).reset_index(drop=True)
+    assert (a[["stock_id", "time_id"]].to_numpy() == b[["stock_id", "time_id"]].to_numpy()).all()
+    d = np.asarray(oof_losses(a, metric)) - np.asarray(oof_losses(b, metric))
+    low = b[FORECAST[metric]].to_numpy() < b["y"].to_numpy()
+    return {"rows with ref below y": float(low.mean()), "gain where ref is below y": float(d[low].sum()),
+            "gain where ref is above y": float(d[~low].sum()), "total gain": float(d.sum()),
+            "share of the gain where ref is below y": float(d[low].sum() / d.sum())}
+
+
 def gain_over_ols():
     """Every non-benchmark model against OLS on the same set: relative gap (%) and DM t, both metrics
     (negative: the model beats OLS). Tuned rows are labelled "C, tuned"."""

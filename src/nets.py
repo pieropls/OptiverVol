@@ -134,10 +134,11 @@ def fit_mlp(tr, va, inner, set_name, params=None):
 
 def load_mlp(model, set_name, k):
     """The refit networks of fold k (one per seed) and the target center, saved by cv_run."""
-    saved = torch.load(str(MODEL_DIR / f"{model}__{set_name}__fold{k}") + ".pt")
+    saved = torch.load(str(MODEL_DIR / f"{model}__{set_name}__fold{k}") + ".pt", weights_only=False)   # our own cache
     nets = []
     for state in saved["states"]:
-        net = MLP(saved["n_features"], hidden=saved["hidden"], dropout=saved["dropout"])
+        net = MLP(saved["n_features"], hidden=saved.get("hidden", MLP_PARAMS["hidden"]),       # default MLP files
+                  dropout=saved.get("dropout", MLP_PARAMS["dropout"]))                      # predate these keys
         net.load_state_dict(state)
         nets.append(net)
     return nets, saved["center"]
