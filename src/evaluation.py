@@ -558,18 +558,20 @@ def blocks():
 
 
 def purged(k):
-    """time_ids dropped from training in blocked fold k: the PURGE windows on each side of block k and
-    of the inner block (k+1) mod 5 that are not in block k (or the inner block)."""
+    """time_ids dropped from training in blocked fold k: the PURGE windows on each side of the validation
+    block k and of the inner block (k+1) mod 5. The windows of the inner block next to block k are dropped
+    too (the refit trains on the inner block); the windows of block k itself never are (they are validated on)."""
     from src.params import PURGE, N_FOLDS
     order = time_order()["position"]
     b = blocks()
     pos_of = order.reindex(b.index)
+    inner = (k + 1) % N_FOLDS
     drop = set()
-    for blk in (k, (k + 1) % N_FOLDS):
+    for blk, keep in ((k, (k,)), (inner, (k, inner))):
         p = pos_of[b == blk]
         lo, hi = p.min(), p.max()
         near = order[((order >= lo - PURGE) & (order < lo)) | ((order > hi) & (order <= hi + PURGE))].index
-        drop |= {t for t in near if b[t] not in (k, (k + 1) % N_FOLDS)}
+        drop |= {t for t in near if b[t] not in keep}
     return drop
 
 
