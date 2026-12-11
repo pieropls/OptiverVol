@@ -683,6 +683,56 @@ def robustness_table():
 
 
 # ----------------------------------------------------------------------------------------------
+# Seeds of the tree ensembles (evaluation/robustness, section d)
+# ----------------------------------------------------------------------------------------------
+SEED_DIR = CACHE_DIR / "oof" / "seeds"
+# On set C. XGBoost with its defaults has no randomness (no row or column subsampling), so it has no seed to vary;
+# the tuned XGBoost subsamples rows and columns, so it is included.
+SEED_MODELS = ("rf", "lgb", "cat", "lgb_tuned", "xgb_tuned", "cat_tuned")
+SEED_OFFSETS = (0, 1, 2)                     # seeds SEED + j; j = 0 is the run of the grid (frozen, single seed)
+SEED_PARAM = {"rf": "random_state", "lgb": "seed", "xgb": "seed", "cat": "random_seed"}
+
+
+def seed_path(model, j):
+    return SEED_DIR / f"{model}__C__seed{j}.parquet"
+
+
+def seed_run(model, j, force=False):
+    """`model` on set C with seed SEED + j, same protocol as the grid: the out-of-fold frame
+    (cache/oof/seeds/<model>__C__seed<j>.parquet) and the predictions behind its s2 (.npz, per fold: the inner-fold
+    predictions of the early-stopped booster, or the out-of-bag predictions of the random forest on the outer-train
+    rows), so that seeds can be averaged as for the MLP (stats.seeds_table)."""
+    import json
+    import time
+    from src import models
+    from src.params import SEED
+    path = seed_path(model, j)
+    if path.exists() and not force:
+        return pd.read_parquet(path)
+    lib = model.removesuffix("_tuned")
+    params = {**(tuned_params(lib) if model.endswith("_tuned") else {}), SEED_PARAM[lib]: SEED + j}
+    parts, info, pred = [], [], {}
+    for k in range(models.N_FOLDS):
+        tr, va, inner = models.fold_frames(k, "C")
+        t0 = time.time()
+        if lib == "rf":
+            out = models.fit_rf(tr, va, inner, "C", params=params)
+        else:
+            out = models.fit_boost(tr, va, inner, "C", lib=lib, params=params)
+        parts.append(models.make_oof(va, out["mu"], out["s2"]))
+        pred[f"fold{k}"] = out["mu_oob" if lib == "rf" else "mu_inner"]
+        info.append({"fold": k, "seed": SEED + j, "seconds": round(time.time() - t0, 2),
+                     **{a: b for a, b in out["info"].items() if a != "curve"}})
+        print(f"seeds {model} seed {SEED + j} fold {k}: {info[-1]}", flush=True)
+    SEED_DIR.mkdir(parents=True, exist_ok=True)
+    oof = pd.concat(parts, ignore_index=True)
+    oof.to_parquet(path, index=False)
+    np.savez(path.with_suffix(".npz"), **pred)
+    path.with_suffix(".json").write_text(json.dumps(info, default=float))
+    return oof
+
+
+# ----------------------------------------------------------------------------------------------
 # Command line
 # ----------------------------------------------------------------------------------------------
 if __name__ == "__main__":
@@ -712,5 +762,12 @@ if __name__ == "__main__":
             for m in args:
                 size_run(m, frac)
         training_size_table()
+    elif cmd == "seeds":                    # python -m src.evaluation seeds [rf lgb ...] (seed runs, results/seeds.csv)
+        from src import stats
+        for m in args or SEED_MODELS:
+            for j in SEED_OFFSETS:
+                seed_run(m, j)
+        if all(seed_path(m, j).exists() for m in SEED_MODELS for j in SEED_OFFSETS):
+            print(stats.seeds_table())
     else:
         raise SystemExit(f"unknown command {cmd}")

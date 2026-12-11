@@ -622,7 +622,8 @@ def fit_boost(tr, va, inner, set_name, lib="lgb", params=None):
     t0 = time.time()
     p_in = Prep(cols).fit(it)
     m, best, curve = _boost(lib, p_in(it), np.log(it["y"].to_numpy()), p_in(iv), np.log(iv["y"].to_numpy()), params=params)
-    s2 = stock_s2(np.log(iv["y"]), _predict(lib, m, p_in(iv), best), iv["stock_id"])
+    mu_inner = _predict(lib, m, p_in(iv), best)
+    s2 = stock_s2(np.log(iv["y"]), mu_inner, iv["stock_id"])
     t1 = time.time()
     n = max(1, int(round(REFIT_FACTOR * best)))
     p_out = Prep(cols).fit(tr)
@@ -630,7 +631,8 @@ def fit_boost(tr, va, inner, set_name, lib="lgb", params=None):
     mu = _predict(lib, m, p_out(va), n)
     info = {"best_iter": int(best), "refit_rounds": n, "inner_seconds": round(t1 - t0, 2),
             "refit_seconds": round(time.time() - t1, 2), "n_features": len(cols) + 1, "curve": [float(c) for c in curve]}
-    return {"mu": mu, "s2": s2_for(s2, va["stock_id"]), "info": info, "save": lambda path: save_booster(lib, m, path)}
+    return {"mu": mu, "s2": s2_for(s2, va["stock_id"]), "info": info, "save": lambda path: save_booster(lib, m, path),
+            "mu_inner": mu_inner}
 
 
 BOOSTER_EXT = {"lgb": ".txt", "xgb": ".json", "cat": ".cbm"}
@@ -680,15 +682,17 @@ def fit_tree(tr, va, inner, set_name):
     return {"mu": m.predict(p_out(va).to_numpy()), "s2": s2_for(s2, va["stock_id"]), "info": info}
 
 
-def fit_rf(tr, va, inner, set_name):
+def fit_rf(tr, va, inner, set_name, params=None):
+    """Random forest on the 4 outer-train folds; s2 from its out-of-bag predictions. `params` updates RF_PARAMS
+    (the seed, in evaluation.seed_run)."""
     from sklearn.ensemble import RandomForestRegressor
     cols = set_columns(set_name, tr)
     p = Prep(cols).fit(tr)
     logy = np.log(tr["y"].to_numpy())
-    m = RandomForestRegressor(**RF_PARAMS).fit(p(tr).to_numpy(), logy)
+    m = RandomForestRegressor(**{**RF_PARAMS, **(params or {})}).fit(p(tr).to_numpy(), logy)
     s2 = stock_s2(logy, m.oob_prediction_, tr["stock_id"])
     return {"mu": m.predict(p(va).to_numpy()), "s2": s2_for(s2, va["stock_id"]),
-            "info": {"n_features": len(cols) + 1, "oob_r2": float(m.oob_score_)}}
+            "info": {"n_features": len(cols) + 1, "oob_r2": float(m.oob_score_)}, "mu_oob": m.oob_prediction_}
 
 
 MODELS = {

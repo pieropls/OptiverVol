@@ -304,6 +304,49 @@ def write_gru_results():
     return out
 
 
+def seeds_table():
+    """results/seeds.csv (evaluation/robustness, section d): each tree ensemble of evaluation.SEED_MODELS on set C with
+    three seeds. Rows: each seed alone (its own s2; seed SEED is the grid's run), the spread over the three (max - min),
+    and their average: mu averaged over the seeds, s2 per stock from the averaged inner-fold predictions (random forest:
+    out-of-bag), as for the MLP. DM t on per-time_id losses: the row against OLS on C, and the MLP on C against the row
+    (negative: the first has the lower loss)."""
+    from src import models
+    from src.evaluation import SEED_MODELS, SEED_OFFSETS, seed_path
+    from src.params import SEED
+    ols, mlp = models.load_oof("ols", "C"), models.load_oof("mlp", "C")
+    folds = [models.fold_frames(k, "C") for k in range(models.N_FOLDS)]
+    rows = []
+
+    def row(m, label, o):
+        r = {"model": m, "row": label, **scores(o)}
+        for metric in METRICS:
+            r[f"{metric}_dm_t_vs_ols"] = dm(o, ols, metric)["t"]
+            r[f"{metric}_dm_t_mlp_vs"] = dm(mlp, o, metric)["t"]
+        return r
+
+    for m in SEED_MODELS:
+        oofs = [pd.read_parquet(seed_path(m, j)) for j in SEED_OFFSETS]
+        pred = [np.load(seed_path(m, j).with_suffix(".npz")) for j in SEED_OFFSETS]
+        single = [row(m, f"seed {SEED + j}", o) for j, o in zip(SEED_OFFSETS, oofs)]
+        rows += single
+        rows.append({"model": m, "row": "max - min", **{c: max(r[c] for r in single) - min(r[c] for r in single)
+                                                         for c in METRICS}})
+        parts = []
+        for k, (tr, va, inner) in enumerate(folds):
+            fold = [o[o["fold"] == k] for o in oofs]
+            for f in fold:
+                assert (f[["stock_id", "time_id"]].to_numpy() == va[["stock_id", "time_id"]].to_numpy()).all()
+            fit_rows = tr if m == "rf" else tr[inner]
+            s2 = models.stock_s2(np.log(fit_rows["y"].to_numpy()), np.mean([p[f"fold{k}"] for p in pred], axis=0),
+                                 fit_rows["stock_id"])
+            parts.append(models.make_oof(va, np.mean([f["mu"].to_numpy() for f in fold], axis=0),
+                                         models.s2_for(s2, va["stock_id"])))
+        rows.append(row(m, "average of the 3 seeds", pd.concat(parts, ignore_index=True)))
+    out = pd.DataFrame(rows)
+    out.to_csv(RESULTS_DIR / "seeds.csv", index=False)
+    return out
+
+
 def model_table(model):
     """Results section of a model notebook: rows A, B, C (and "C, tuned"), from results/*_cv.csv.
     DM t-statistics are on RMSPE (negative: this row has the lower loss)."""
