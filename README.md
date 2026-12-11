@@ -9,7 +9,7 @@
 <br><br>
 <img src="assets/optiver.png" alt="Optiver" height="40">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<img src="assets/kaggle.png" alt="Kaggle" height="40">
 <br><br>
-<a href="https://www.kaggle.com/competitions/optiver-realized-volatility-prediction/overview"><img src="https://img.shields.io/badge/data-Optiver_%C2%B7_112_stocks_%C2%B7_3%2C830_windows-7399C6?style=flat-square&labelColor=003262" alt="data"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<a href="results/split_sha256.txt"><img src="https://img.shields.io/badge/evaluation-5--fold_CV_%C2%B7_test_not_opened-7399C6?style=flat-square&labelColor=003262" alt="evaluation"></a>
+<a href="https://www.kaggle.com/competitions/optiver-realized-volatility-prediction/overview"><img src="https://img.shields.io/badge/data-Optiver_%C2%B7_112_stocks_%C2%B7_3%2C830_windows-7399C6?style=flat-square&labelColor=003262" alt="data"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<a href="results/split_sha256.txt"><img src="https://img.shields.io/badge/evaluation-5--fold_CV_%C2%B7_test_scored_once-7399C6?style=flat-square&labelColor=003262" alt="evaluation"></a>
 
 </div>
 
@@ -87,7 +87,7 @@ Every feature is computed from one window ([`src/features.py`](src/features.py);
 | **Refit** | Flexible models are refit on all 4 training folds with $\text{round}(1.2\times\text{best iteration})$ rounds or epochs. Linear models train on the same 4 folds. |
 | **Log models** | Fit $\log y$ with squared error; $\mu$ is the forecast of $\log y$. RMSPE forecast $e^{\mu-1.5s^2}$, QLIKE forecast $e^{\mu+s^2}$: the optima of each loss if $\log y\mid x\sim N(\mu,s^2)$ ([derivation](models/har/log_backtransform/har_log_backtransform.ipynb)). $s^2$ is per stock and cross-fitted: the mean squared log residual on the inner fold (random forest: out-of-bag). |
 | **Scores and tests** | RMSPE and QLIKE pooled over all out-of-fold rows. Diebold–Mariano tests on loss differentials averaged per time_id, $t$ across time_ids. Model confidence set (Hansen, Lunde and Nason, 2011), 90%, 5,000 bootstrap replications on per-time_id losses. |
-| **Test set** | **Not opened.** It will be scored once, from a tagged commit, after the model list is frozen ([`evaluation/test`](evaluation/test/test.ipynb) holds the procedure). |
+| **Test set** | **Scored once, after the freeze.** The 45 cells and the final-fit rules were tagged (`freeze-v1`, [`results/freeze.json`](results/freeze.json)) and checked by an independent session before the test set was opened. Every cell is then refitted on all 3,064 CV windows and scored on the 766 test windows (85,786 rows); nothing is refitted after ([`evaluation/test`](evaluation/test/test.ipynb)). |
 
 ## How to read this repo
 
@@ -106,7 +106,7 @@ OptiverRVP/
 │   ├── tuning/                     grid, random and Bayesian search for the boosters and the MLP
 │   ├── interpretability/           TreeSHAP and permutation importance
 │   ├── robustness/                 recovered time order, blocked CV, neighbor exclusion, other splits
-│   └── test/                       the test procedure (skeleton until the test set is opened)
+│   └── test/                       one look at the held-out 20%: test scores, DM, MCS, CV against test
 ├── src/                            all the code; notebooks only call it
 │   ├── params.py  data.py  features.py  cross.py  models.py  nets.py  evaluation.py  stats.py  plots.py
 ├── results/                        every CSV summary, and figures/
@@ -141,33 +141,61 @@ All learned models fit $\log y$ and use the back-transform above, except WLS, wh
 
 ## Results
 
-Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% test set has not been opened.** Bold: best in the column. †: in the 90% model confidence set of the 41 cells with default settings; ‡: in the 90% model confidence set of all 45 cells, tuned ones included (the marks of the paper). Tuned rows: configuration chosen on folds 3 and 4 of a nested split, so their CV scores are mildly optimistic. Full tables: [`cv_scores.csv`](results/cv_scores.csv), [`dm_cv.csv`](results/dm_cv.csv), [`mcs_cv.csv`](results/mcs_cv.csv), [`shapley_cv.csv`](results/shapley_cv.csv), [`gru_cv.csv`](results/gru_cv.csv); notebook [`evaluation/comparison`](evaluation/comparison/comparison.ipynb).
+**Cross-validation**: 343,146 out-of-fold rows from 3,064 windows. Bold: best in the column. †: in the 90% model confidence set of the 41 cells with default settings; ‡: in the 90% model confidence set of all 45 cells, tuned ones included (the marks of the paper). Tuned rows: configuration chosen on folds 3 and 4 of a nested split, so their CV scores are mildly optimistic. Full tables: [`cv_scores.csv`](results/cv_scores.csv), [`dm_cv.csv`](results/dm_cv.csv), [`mcs_cv.csv`](results/mcs_cv.csv), [`shapley_cv.csv`](results/shapley_cv.csv), [`gru_cv.csv`](results/gru_cv.csv); notebook [`evaluation/comparison`](evaluation/comparison/comparison.ipynb).
 
 <!-- cv-table -->
-| Model | RMSPE A | RMSPE B | RMSPE C | RMSPE P | QLIKE A | QLIKE B | QLIKE C | QLIKE P | Test RMSPE | Test QLIKE |
-|:--|--:|--:|--:|--:|--:|--:|--:|--:|:-:|:-:|
-| [Naive](models/naive/naive.ipynb) | 0.3411 |  |  |  | 0.1827 |  |  |  | not opened | not opened |
-| [HAR](models/har/levels/har_levels.ipynb) | 0.3331 |  |  |  | 0.1668 |  |  |  | not opened | not opened |
-| [HAR-log](models/har/log_backtransform/har_log_backtransform.ipynb) | 0.2549 |  |  |  | 0.1537 |  |  |  | not opened | not opened |
-| [HAR-FE](models/har/fe/har_fe.ipynb) | 0.2502 |  |  |  | 0.1479 |  |  |  | not opened | not opened |
-| [OLS](models/ols/ols.ipynb) | 0.2502 | 0.2419 | 0.2246† |  | 0.1479 | 0.1358 | 0.1146 |  | not opened | not opened |
-| [WLS (levels)](models/wls/wls.ipynb) | 0.2524 | 0.2426 | 0.2337 |  | 5.9196 | 1.1885 | 1.4833 |  | not opened | not opened |
-| [Ridge](models/regularization/ridge/ridge.ipynb) | 0.2502 | 0.2419 | 0.2245† |  | 0.1479 | 0.1358 | 0.1147 |  | not opened | not opened |
-| [Lasso](models/regularization/lasso/lasso.ipynb) | 0.2503 | 0.2420 | 0.2245† |  | 0.1477 | 0.1357 | 0.1148 |  | not opened | not opened |
-| [Elastic net](models/regularization/elastic_net/elastic_net.ipynb) | 0.2503 | 0.2420 | 0.2245† |  | 0.1477 | 0.1357 | 0.1148 |  | not opened | not opened |
-| [Group lasso](models/regularization/group_lasso/group_lasso.ipynb) | 0.2502 | 0.2419 | 0.2245† |  | 0.1479 | 0.1357 | 0.1147 |  | not opened | not opened |
-| [Decision tree](models/trees/decision_tree/decision_tree.ipynb) | 0.2493 | 0.2499 | 0.2369 |  | 0.1442 | 0.1410 | 0.1267 |  | not opened | not opened |
-| [Random forest](models/trees/random_forest/random_forest.ipynb) | 0.2471 | 0.2421 | 0.2268 |  | 0.1423 | 0.1335 | 0.1184 |  | not opened | not opened |
-| [XGBoost](models/trees/xgboost/xgboost.ipynb) | 0.2465 | 0.2358 | 0.2250 |  | 0.1418 | 0.1246 | 0.1135 |  | not opened | not opened |
-| [LightGBM](models/trees/lightgbm/lightgbm.ipynb) | 0.2461 | 0.2354 | 0.2243† |  | **0.1415** | 0.1242 | 0.1133 |  | not opened | not opened |
-| [CatBoost](models/trees/catboost/catboost.ipynb) | **0.2459** | 0.2348 | 0.2232† |  | 0.1415 | **0.1237** | 0.1125 |  | not opened | not opened |
-| [MLP](models/neural/mlp/mlp.ipynb) | 0.2461 | **0.2347** | 0.2229† |  | 0.1424 | 0.1241 | 0.1096† |  | not opened | not opened |
-| [LightGBM, tuned](models/trees/lightgbm/lightgbm.ipynb) |  |  | 0.2239 |  |  |  | 0.1133 |  | not opened | not opened |
-| [XGBoost, tuned](models/trees/xgboost/xgboost.ipynb) |  |  | 0.2226 |  |  |  | 0.1118 |  | not opened | not opened |
-| [CatBoost, tuned](models/trees/catboost/catboost.ipynb) |  |  | 0.2221‡ |  |  |  | 0.1117 |  | not opened | not opened |
-| [MLP, tuned](models/neural/mlp/mlp.ipynb) |  |  | **0.2204**‡ |  |  |  | **0.1086**‡ |  | not opened | not opened |
-| [GRU](models/neural/gru/gru.ipynb) |  |  |  | 0.2392 |  |  |  | 0.1294 | not opened | not opened |
+| Model | RMSPE A | RMSPE B | RMSPE C | RMSPE P | QLIKE A | QLIKE B | QLIKE C | QLIKE P |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| [Naive](models/naive/naive.ipynb) | 0.3411 |  |  |  | 0.1827 |  |  |  |
+| [HAR](models/har/levels/har_levels.ipynb) | 0.3331 |  |  |  | 0.1668 |  |  |  |
+| [HAR-log](models/har/log_backtransform/har_log_backtransform.ipynb) | 0.2549 |  |  |  | 0.1537 |  |  |  |
+| [HAR-FE](models/har/fe/har_fe.ipynb) | 0.2502 |  |  |  | 0.1479 |  |  |  |
+| [OLS](models/ols/ols.ipynb) | 0.2502 | 0.2419 | 0.2246† |  | 0.1479 | 0.1358 | 0.1146 |  |
+| [WLS (levels)](models/wls/wls.ipynb) | 0.2524 | 0.2426 | 0.2337 |  | 5.9196 | 1.1885 | 1.4833 |  |
+| [Ridge](models/regularization/ridge/ridge.ipynb) | 0.2502 | 0.2419 | 0.2245† |  | 0.1479 | 0.1358 | 0.1147 |  |
+| [Lasso](models/regularization/lasso/lasso.ipynb) | 0.2503 | 0.2420 | 0.2245† |  | 0.1477 | 0.1357 | 0.1148 |  |
+| [Elastic net](models/regularization/elastic_net/elastic_net.ipynb) | 0.2503 | 0.2420 | 0.2245† |  | 0.1477 | 0.1357 | 0.1148 |  |
+| [Group lasso](models/regularization/group_lasso/group_lasso.ipynb) | 0.2502 | 0.2419 | 0.2245† |  | 0.1479 | 0.1357 | 0.1147 |  |
+| [Decision tree](models/trees/decision_tree/decision_tree.ipynb) | 0.2493 | 0.2499 | 0.2369 |  | 0.1442 | 0.1410 | 0.1267 |  |
+| [Random forest](models/trees/random_forest/random_forest.ipynb) | 0.2471 | 0.2421 | 0.2268 |  | 0.1423 | 0.1335 | 0.1184 |  |
+| [XGBoost](models/trees/xgboost/xgboost.ipynb) | 0.2465 | 0.2358 | 0.2250 |  | 0.1418 | 0.1246 | 0.1135 |  |
+| [LightGBM](models/trees/lightgbm/lightgbm.ipynb) | 0.2461 | 0.2354 | 0.2243† |  | **0.1415** | 0.1242 | 0.1133 |  |
+| [CatBoost](models/trees/catboost/catboost.ipynb) | **0.2459** | 0.2348 | 0.2232† |  | 0.1415 | **0.1237** | 0.1125 |  |
+| [MLP](models/neural/mlp/mlp.ipynb) | 0.2461 | **0.2347** | 0.2229† |  | 0.1424 | 0.1241 | 0.1096† |  |
+| [LightGBM, tuned](models/trees/lightgbm/lightgbm.ipynb) |  |  | 0.2239 |  |  |  | 0.1133 |  |
+| [XGBoost, tuned](models/trees/xgboost/xgboost.ipynb) |  |  | 0.2226 |  |  |  | 0.1118 |  |
+| [CatBoost, tuned](models/trees/catboost/catboost.ipynb) |  |  | 0.2221‡ |  |  |  | 0.1117 |  |
+| [MLP, tuned](models/neural/mlp/mlp.ipynb) |  |  | **0.2204**‡ |  |  |  | **0.1086**‡ |  |
+| [GRU](models/neural/gru/gru.ipynb) |  |  |  | 0.2392 |  |  |  | 0.1294 |
 <!-- /cv-table -->
+
+**Test set**: 85,786 rows from the 766 held-out windows, scored once after the freeze (tag `freeze-v1`, [`freeze.json`](results/freeze.json)). Every cell is refitted on all 3,064 CV windows under the frozen final-fit rules; nothing is refitted after. Bold, † and ‡ as above, from the confidence sets on test. Full tables: [`test_scores.csv`](results/test_scores.csv), [`test_dm.csv`](results/test_dm.csv), [`test_mcs.csv`](results/test_mcs.csv); notebook [`evaluation/test`](evaluation/test/test.ipynb).
+
+<!-- test-table -->
+| Model | RMSPE A | RMSPE B | RMSPE C | RMSPE P | QLIKE A | QLIKE B | QLIKE C | QLIKE P |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| [Naive](models/naive/naive.ipynb) | 0.3422 |  |  |  | 0.1823 |  |  |  |
+| [HAR](models/har/levels/har_levels.ipynb) | 0.3466 |  |  |  | 0.1581 |  |  |  |
+| [HAR-log](models/har/log_backtransform/har_log_backtransform.ipynb) | 0.2583 |  |  |  | 0.1494 |  |  |  |
+| [HAR-FE](models/har/fe/har_fe.ipynb) | 0.2541 |  |  |  | 0.1413 |  |  |  |
+| [OLS](models/ols/ols.ipynb) | 0.2541 | 0.2441 | 0.2255 |  | 0.1413 | 0.1284 | 0.1064 |  |
+| [WLS (levels)](models/wls/wls.ipynb) | 0.2529 | 0.2423 | 0.2323 |  | 2.7645 | 1.0339†‡ | 1.4625†‡ |  |
+| [Ridge](models/regularization/ridge/ridge.ipynb) | 0.2541 | 0.2441 | 0.2255 |  | 0.1413 | 0.1283 | 0.1063 |  |
+| [Lasso](models/regularization/lasso/lasso.ipynb) | 0.2541 | 0.2441 | 0.2255 |  | 0.1411 | 0.1283 | 0.1063 |  |
+| [Elastic net](models/regularization/elastic_net/elastic_net.ipynb) | 0.2542 | 0.2441 | 0.2255 |  | 0.1411 | 0.1283 | 0.1063 |  |
+| [Group lasso](models/regularization/group_lasso/group_lasso.ipynb) | 0.2541 | 0.2441 | 0.2255 |  | 0.1413 | 0.1283 | 0.1063 |  |
+| [Decision tree](models/trees/decision_tree/decision_tree.ipynb) | 0.2516 | 0.2507 | 0.2379 |  | 0.1352 | 0.1312 | 0.1174 |  |
+| [Random forest](models/trees/random_forest/random_forest.ipynb) | 0.2499 | 0.2451 | 0.2298 |  | 0.1336 | 0.1245 | 0.1086 |  |
+| [XGBoost](models/trees/xgboost/xgboost.ipynb) | **0.2470** | 0.2374 | 0.2254 |  | 0.1333 | 0.1165 | 0.1050 |  |
+| [LightGBM](models/trees/lightgbm/lightgbm.ipynb) | 0.2478 | 0.2398 | 0.2210†‡ |  | **0.1329** | 0.1160 | 0.1044 |  |
+| [CatBoost](models/trees/catboost/catboost.ipynb) | 0.2476 | 0.2362 | 0.2225‡ |  | 0.1333 | 0.1156 | 0.1052 |  |
+| [MLP](models/neural/mlp/mlp.ipynb) | 0.2480 | **0.2359** | 0.2212† |  | 0.1340 | **0.1150** | 0.0986†‡ |  |
+| [LightGBM, tuned](models/trees/lightgbm/lightgbm.ipynb) |  |  | 0.2211‡ |  |  |  | 0.1040 |  |
+| [XGBoost, tuned](models/trees/xgboost/xgboost.ipynb) |  |  | 0.2208‡ |  |  |  | 0.1035 |  |
+| [CatBoost, tuned](models/trees/catboost/catboost.ipynb) |  |  | 0.2223‡ |  |  |  | 0.1049 |  |
+| [MLP, tuned](models/neural/mlp/mlp.ipynb) |  |  | **0.2193**‡ |  |  |  | **0.0981**‡ |  |
+| [GRU](models/neural/gru/gru.ipynb) |  |  |  | 0.2406 |  |  |  | 0.1209 |
+<!-- /test-table -->
 
 <p align="center"><img src="assets/comparison_gain_path.png" width="80%" alt="RMSPE from HAR to the best model, one step at a time"></p>
 
@@ -192,6 +220,12 @@ Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% te
 - **Tuning helps a little, and mostly through the learning rate** ([`tuning`](evaluation/tuning/tuning.ipynb)). Grid, random and TPE search (40 trials each; random search with 20 trials for the MLP) on a nested split improve fold-4 RMSPE by 0.72% to 1.86%, and no method wins for every model; the step size carries 0.524 to 0.831 of the objective's variance (fANOVA) for the boosters. In the 5-fold CV the tuned XGBoost (0.2226, DM $t$ −5.96 against its default), MLP (0.2204, −4.84) and CatBoost (0.2221, −2.67) improve, LightGBM not significantly (0.2239, −0.73). The tuned MLP and CatBoost are the only cells left in the 90% RMSPE confidence set. These scores are mildly optimistic: folds 3 and 4 chose the configurations.
 
 <p align="center"><img src="assets/comparison_value_of_information.png" width="90%" alt="RMSPE and QLIKE of each model on sets A, B and C"></p>
+
+**The test set, scored once** ([`test`](evaluation/test/test.ipynb)). The 766 held-out windows, after the freeze.
+
+- **The value of information holds.** From HAR in levels (0.3466) to the tuned MLP on C (0.2193) RMSPE falls by 36.73% (33.83% on CV). Each information step is significant again, with shares close to CV's: logs and the back-transform 69.36% (DM $t$ −7.64), the stock level 3.33% (−6.63), the book and trades 7.86% (−6.80), the cross-section 14.61% (−11.96).
+- **The flexible step is larger than on CV.** The MLP over OLS on C is 3.36% of the gain ($t$ −2.99, against −1.18 on CV), and OLS on C leaves the 90% RMSPE confidence set of the untuned cells, which keeps LightGBM and the MLP on C. On QLIKE the MLP stays on top (0.0986; tuned 0.0981). With 766 windows the order of the top cells is noisy, so this confirms the direction CV pointed to, not a ranking.
+- **CV ranks the cells as the test does.** Spearman 0.986 on RMSPE and 0.994 on QLIKE over the 45 cells; test RMSPE is within −1.46% to 4.04% of CV (median 0.60%). Of the tuned variants only XGBoost (−2.03% against its default, $t$ −3.58) and the MLP (−0.85%, $t$ −3.68) keep a significant gain. WLS on B and C stays in the QLIKE confidence set with a mean QLIKE above 1 because 8 windows carry 80.71% and 87.58% of its loss, too few for the test to reject it.
 
 **Set C, tool by tool** ([`features/C`](features/C/C.ipynb)). Added to B one at a time (OLS RMSPE, DM $t$ against B): market means 0.2345 ($t$ −10.71), clusters 0.2354 (−11.48), PCA 0.2332 (−13.41), nearest neighbors 0.2292 (−20.38), all of them 0.2246. Beyond the market means, clusters add nothing and PCA little: one market factor explains 81.4% of the variance (PC1 is the market mean, correlation 1.0000), PCs 2–10 are uncorrelated with the target, and the silhouette picks $K=3$ with one cluster of 109 stocks. The neighbors' features carry what is left.
 
@@ -242,6 +276,11 @@ OMP_NUM_THREADS=8 python -m src.nets tune
 python -m src.models lgb_tuned xgb_tuned cat_tuned --sets C
 OMP_NUM_THREADS=8 python -m src.nets mlp_tuned --sets C
 
+# the test set, once, after the freeze (tag freeze-v1, then TEST_OPEN = True in src/params.py): evaluation/test
+python -c "from src import evaluation, features; evaluation.final_setc(); features.build_paths(split='test')"
+OMP_NUM_THREADS=8 python -m src.nets test --device mps           # MLP, tuned MLP, GRU
+python -m src.evaluation test                                    # the other cells; results/test_*.csv
+
 jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.kernel_name=optiverrvp \
     data/*.ipynb features/*/*.ipynb models/**/*.ipynb evaluation/*/*.ipynb
 ```
@@ -264,7 +303,7 @@ This repository rebuilds [beat-the-har](https://github.com/Romain-Alm/beat-the-h
 | Tuning | none | grid, random and TPE search on a nested split, then 5-fold CV of the best configuration |
 | Level 2 of the book | inside the book features | its own group (`L2`, incl. RV on $\text{WAP}^*$), tested on its own |
 | Realized measures | quarticity on the 1-s grid, bipower in event time | all in event time; trade signs (Lee–Ready) and direction-free magnitudes |
-| Split | seed 230 | seed 20261203; the test set is not opened |
+| Split | seed 230 | seed 20261203; the test set scored once, after the freeze |
 | Scores | mean of fold RMSPEs | RMSPE pooled over all out-of-fold rows, with DM tests and the MCS |
 | Benchmark | log HAR with fixed effects called "HAR" | HAR = the proposal's HAR in levels; HAR-log and HAR-FE named separately |
 | Evaluation | CV scores | adds training-size curves, SHAP and permutation importance, blocked CV on a recovered time order, stability across 6 partitions |
