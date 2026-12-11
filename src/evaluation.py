@@ -181,6 +181,37 @@ def tuning_summary():
     return trials, best
 
 
+TUNE_MAX_ROUNDS = 5000          # the boosting cap when the searches ran; MAX_ROUNDS was raised to 10,000 afterwards
+
+
+def cap_rerun():
+    """results/tuning_cap_rerun.csv: every booster trial of the searches that stopped within EARLY_STOP rounds of the
+    searches' cap (TUNE_MAX_ROUNDS), and so possibly by the cap, rerun with the current MAX_ROUNDS. The logged trials
+    stay as they are; a rerun that beat the chosen configuration (the best non-default search) would change the tuned
+    model."""
+    import json
+    import time
+    from src.params import RESULTS_DIR, MAX_ROUNDS, EARLY_STOP
+    trials = pd.read_csv(RESULTS_DIR / "tuning_trials.csv")
+    hit = trials[(trials["model"] != "mlp") & (trials["best_iter"] > TUNE_MAX_ROUNDS - EARLY_STOP)]
+    best = pd.read_csv(RESULTS_DIR / "tuning_best.csv")
+    rows = []
+    for lib, g in hit.groupby("model"):
+        objective = BoostObjective(lib)
+        chosen = best.loc[(best["model"] == lib) & (best["method"] != "default"), "objective"].min()
+        for r in g.itertuples():
+            t0 = time.time()
+            value, n = objective(json.loads(r.params))
+            rows.append({"model": lib, "method": r.method, "trial": r.trial, "params": r.params,
+                         "objective_searched": r.objective, "best_iter_searched": r.best_iter, "objective_rerun": value,
+                         "best_iter_rerun": n, "cap_rerun": MAX_ROUNDS, "chosen_objective": chosen,
+                         "beats_chosen": bool(value < chosen), "seconds": round(time.time() - t0, 1)})
+            print(rows[-1], flush=True)
+    out = pd.DataFrame(rows)
+    out.to_csv(RESULTS_DIR / "tuning_cap_rerun.csv", index=False)
+    return out
+
+
 def tuned_params(model):
     """Best configuration of `model` over the search methods (results/tuning_best.csv)."""
     import json
@@ -662,6 +693,8 @@ if __name__ == "__main__":
         for lib in args:
             tune_booster(lib)
         tuning_summary()
+    elif cmd == "cap_rerun":                # the search trials stopped by the old 5,000-round cap, rerun with MAX_ROUNDS
+        print(cap_rerun())
     elif cmd == "ablation":
         print(ablation_c())
     elif cmd == "shap":

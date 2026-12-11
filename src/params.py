@@ -60,7 +60,7 @@ SEED = 20261203                           # model seeds
 # Hyperparameters (first-version defaults; tuned variants come from evaluation/tuning)
 # ----------------------------------------------------------------------------------------------
 THREADS = int(os.environ.get("OPTIVER_THREADS", 8))   # per process
-MAX_ROUNDS = 5000
+MAX_ROUNDS = 10000                        # boosting cap (task 05; was 5,000, reached once: CatBoost on B, fold 2)
 EARLY_STOP = 100
 REFIT_FACTOR = 1.2                        # refit on 4 folds with round(1.2 * best iteration)
 
