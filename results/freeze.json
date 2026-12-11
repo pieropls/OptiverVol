@@ -1,0 +1,1069 @@
+{
+ "tag": "freeze-v1",
+ "verified_commit": "6650c27a5c6b90dcfc6822c60fa709fbe3eab839",
+ "date": "2026-12-10T19:24:44-08:00",
+ "verification": {
+  "verdict": "GO 6650c27",
+  "by": "Session B (task 05, part 5)",
+  "report": "claude_tasks/05_VERIFY.md (kept outside the repository)",
+  "summary": "Everything new since b2f6415 recomputes with independent code (GRU v2b, the 10,000-round cap, the converged lasso and elastic net, the booster seeds, the test code against the nine rules and its dry run, every CSV in results/ to 1e-12); one notebook sentence fixed (6650c27); both checks pass."
+ },
+ "test_open_at_freeze": false,
+ "split": {
+  "seed": 20261203,
+  "test_time_ids": 766,
+  "cv_time_ids": 3064,
+  "cv_rows": 343146,
+  "sha256": "results/split_sha256.txt"
+ },
+ "n_cells": 45,
+ "n_untuned": 41,
+ "cells": [
+  {
+   "n": 1,
+   "model": "naive",
+   "name": "Naive",
+   "set": "A",
+   "family": "benchmark",
+   "tuned": false,
+   "cv_rmspe": 0.3411464840085306,
+   "cv_qlike": 0.18267139323544718,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 2,
+   "model": "har",
+   "name": "HAR",
+   "set": "A",
+   "family": "benchmark",
+   "tuned": false,
+   "cv_rmspe": 0.33314801038544983,
+   "cv_qlike": 0.16682444727946716,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 3,
+   "model": "har_log",
+   "name": "HAR-log",
+   "set": "A",
+   "family": "benchmark",
+   "tuned": false,
+   "cv_rmspe": 0.25494818234234395,
+   "cv_qlike": 0.1537057702766735,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 4,
+   "model": "har_fe",
+   "name": "HAR-FE",
+   "set": "A",
+   "family": "benchmark",
+   "tuned": false,
+   "cv_rmspe": 0.25019660509188646,
+   "cv_qlike": 0.14788327850362862,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 5,
+   "model": "ols",
+   "name": "OLS",
+   "set": "A",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2501966050918862,
+   "cv_qlike": 0.14788327850362826,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 6,
+   "model": "ols",
+   "name": "OLS",
+   "set": "B",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.24191373748694492,
+   "cv_qlike": 0.1357952557787635,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 7,
+   "model": "ols",
+   "name": "OLS",
+   "set": "C",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2245549497153775,
+   "cv_qlike": 0.11462508789874253,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": false
+   }
+  },
+  {
+   "n": 8,
+   "model": "wls",
+   "name": "WLS (levels)",
+   "set": "A",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2524200672779448,
+   "cv_qlike": 5.91960769589105,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 9,
+   "model": "wls",
+   "name": "WLS (levels)",
+   "set": "B",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.24263561580702997,
+   "cv_qlike": 1.1884856882763017,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 10,
+   "model": "wls",
+   "name": "WLS (levels)",
+   "set": "C",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2337025928296553,
+   "cv_qlike": 1.4832612650514188,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 11,
+   "model": "ridge",
+   "name": "Ridge",
+   "set": "A",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2501616437560803,
+   "cv_qlike": 0.14790317059227684,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 1e-08
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 12,
+   "model": "ridge",
+   "name": "Ridge",
+   "set": "B",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2419384149150223,
+   "cv_qlike": 0.13577264659034363,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 3.888155180308085e-05
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 13,
+   "model": "ridge",
+   "name": "Ridge",
+   "set": "C",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.22450018465806876,
+   "cv_qlike": 0.1147251803231219,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 2.030917620904735e-06
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": false
+   }
+  },
+  {
+   "n": 14,
+   "model": "lasso",
+   "name": "Lasso",
+   "set": "A",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.25029405077318634,
+   "cv_qlike": 0.14772020371796693,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 0.0032883558423283553,
+    "l1_ratio": 1.0
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 15,
+   "model": "lasso",
+   "name": "Lasso",
+   "set": "B",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.24195976286531973,
+   "cv_qlike": 0.13572939895738145,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 8.119812161009434e-06,
+    "l1_ratio": 1.0
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 16,
+   "model": "lasso",
+   "name": "Lasso",
+   "set": "C",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2245157086623391,
+   "cv_qlike": 0.11477697758581926,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 2.7545821617063957e-06,
+    "l1_ratio": 1.0
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": false
+   }
+  },
+  {
+   "n": 17,
+   "model": "enet",
+   "name": "Elastic net",
+   "set": "A",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.25026703321361665,
+   "cv_qlike": 0.14773337233079123,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "l1_ratio": 0.9,
+    "lambda": 0.005354853197774832
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 18,
+   "model": "enet",
+   "name": "Elastic net",
+   "set": "B",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.24196162281125322,
+   "cv_qlike": 0.13572899009416256,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "l1_ratio": 0.9,
+    "lambda": 1.3761802928667492e-05
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 19,
+   "model": "enet",
+   "name": "Elastic net",
+   "set": "C",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.22452887217661296,
+   "cv_qlike": 0.11477207032954573,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "l1_ratio": 0.9,
+    "lambda": 1.7980660830589604e-06
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": false
+   }
+  },
+  {
+   "n": 20,
+   "model": "glasso",
+   "name": "Group lasso",
+   "set": "A",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2501579062358181,
+   "cv_qlike": 0.14790890089603714,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 4.7213204562419413e-07
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 21,
+   "model": "glasso",
+   "name": "Group lasso",
+   "set": "B",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.24194487109325843,
+   "cv_qlike": 0.13573970320534595,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 5.636202078710172e-06
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 22,
+   "model": "glasso",
+   "name": "Group lasso",
+   "set": "C",
+   "family": "linear",
+   "tuned": false,
+   "cv_rmspe": 0.2244997745711242,
+   "cv_qlike": 0.11471060092379094,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "lambda": 6.531346068317365e-07
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": false
+   }
+  },
+  {
+   "n": 23,
+   "model": "tree",
+   "name": "Decision tree",
+   "set": "A",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.24931291771676953,
+   "cv_qlike": 0.14415092521368725,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "depth": 10
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 24,
+   "model": "tree",
+   "name": "Decision tree",
+   "set": "B",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.24994713150956804,
+   "cv_qlike": 0.14103353197593174,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "depth": 10
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 25,
+   "model": "tree",
+   "name": "Decision tree",
+   "set": "C",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.2368722157836135,
+   "cv_qlike": 0.12672735946620634,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "depth": 10
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 26,
+   "model": "rf",
+   "name": "Random forest",
+   "set": "A",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.24710633981022143,
+   "cv_qlike": 0.14234772667572906,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 27,
+   "model": "rf",
+   "name": "Random forest",
+   "set": "B",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.2421077550423614,
+   "cv_qlike": 0.13354140315486598,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 28,
+   "model": "rf",
+   "name": "Random forest",
+   "set": "C",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.2267944919267861,
+   "cv_qlike": 0.11839145218962915,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {},
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 29,
+   "model": "xgb",
+   "name": "XGBoost",
+   "set": "A",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.2465259782828188,
+   "cv_qlike": 0.14177717241645213,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 217
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 30,
+   "model": "xgb",
+   "name": "XGBoost",
+   "set": "B",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.23576769003695103,
+   "cv_qlike": 0.12455751891623924,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 1238
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 31,
+   "model": "xgb",
+   "name": "XGBoost",
+   "set": "C",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.22499582610011523,
+   "cv_qlike": 0.11349746356671689,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 146
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 32,
+   "model": "lgb",
+   "name": "LightGBM",
+   "set": "A",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.24606105966867406,
+   "cv_qlike": 0.1414954590411301,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 691
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 33,
+   "model": "lgb",
+   "name": "LightGBM",
+   "set": "B",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.23544061076541747,
+   "cv_qlike": 0.12424457993248107,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 1421
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 34,
+   "model": "lgb",
+   "name": "LightGBM",
+   "set": "C",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.22426316744172367,
+   "cv_qlike": 0.11334814054081635,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 626
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": false
+   }
+  },
+  {
+   "n": 35,
+   "model": "cat",
+   "name": "CatBoost",
+   "set": "A",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.24587871323936442,
+   "cv_qlike": 0.14150093972558325,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 1433
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 36,
+   "model": "cat",
+   "name": "CatBoost",
+   "set": "B",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.23478477042058787,
+   "cv_qlike": 0.12368453413504431,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 3882
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 37,
+   "model": "cat",
+   "name": "CatBoost",
+   "set": "C",
+   "family": "trees",
+   "tuned": false,
+   "cv_rmspe": 0.22319285299511124,
+   "cv_qlike": 0.1125360061228176,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 1039
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": false
+   }
+  },
+  {
+   "n": 38,
+   "model": "mlp",
+   "name": "MLP",
+   "set": "A",
+   "family": "neural",
+   "tuned": false,
+   "cv_rmspe": 0.24611577049117325,
+   "cv_qlike": 0.1424176150267514,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "epochs": {
+     "1": 24,
+     "2": 30,
+     "3": 44
+    }
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 39,
+   "model": "mlp",
+   "name": "MLP",
+   "set": "B",
+   "family": "neural",
+   "tuned": false,
+   "cv_rmspe": 0.23466214521749468,
+   "cv_qlike": 0.12408077940023259,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "epochs": {
+     "1": 38,
+     "2": 43,
+     "3": 52
+    }
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  },
+  {
+   "n": 40,
+   "model": "mlp",
+   "name": "MLP",
+   "set": "C",
+   "family": "neural",
+   "tuned": false,
+   "cv_rmspe": 0.2228877338352034,
+   "cv_qlike": 0.10961843147622977,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "epochs": {
+     "1": 16,
+     "2": 14,
+     "3": 16
+    }
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": true,
+    "qlike": true
+   }
+  },
+  {
+   "n": 41,
+   "model": "lgb_tuned",
+   "name": "LightGBM, tuned",
+   "set": "C",
+   "family": "trees",
+   "tuned": true,
+   "cv_rmspe": 0.22386229083199866,
+   "cv_qlike": 0.11331910598586568,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 1556
+   }
+  },
+  {
+   "n": 42,
+   "model": "xgb_tuned",
+   "name": "XGBoost, tuned",
+   "set": "C",
+   "family": "trees",
+   "tuned": true,
+   "cv_rmspe": 0.22255560651335496,
+   "cv_qlike": 0.11179961567517865,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 568
+   }
+  },
+  {
+   "n": 43,
+   "model": "cat_tuned",
+   "name": "CatBoost, tuned",
+   "set": "C",
+   "family": "trees",
+   "tuned": true,
+   "cv_rmspe": 0.22213958912106316,
+   "cv_qlike": 0.11169407700376349,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": true,
+    "qlike": false
+   },
+   "final_config": {
+    "rounds": 2354
+   }
+  },
+  {
+   "n": 44,
+   "model": "mlp_tuned",
+   "name": "MLP, tuned",
+   "set": "C",
+   "family": "neural",
+   "tuned": true,
+   "cv_rmspe": 0.22043586014853533,
+   "cv_qlike": 0.10861703876985775,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": true,
+    "qlike": true
+   },
+   "final_config": {
+    "epochs": {
+     "1": 44,
+     "2": 41,
+     "3": 44
+    }
+   }
+  },
+  {
+   "n": 45,
+   "model": "gru",
+   "name": "GRU",
+   "set": "P",
+   "family": "neural",
+   "tuned": false,
+   "cv_rmspe": 0.23915324587317258,
+   "cv_qlike": 0.12942321064575588,
+   "cv_rows": 343146,
+   "cv_in_mcs_90": {
+    "rmspe": false,
+    "qlike": false
+   },
+   "final_config": {
+    "epochs": {
+     "1": 47,
+     "2": 44,
+     "3": 46
+    }
+   },
+   "cv_in_mcs_90_untuned": {
+    "rmspe": false,
+    "qlike": false
+   }
+  }
+ ],
+ "final_fit_rules": [
+  "1. Training data. Every cell is refitted on all 3,064 CV windows (343,146 rows). The stock level, the scalers and set C (market means, PCA, clusters, neighbor pool) are fitted on these windows. The test windows' set C is built with the tools fitted on the CV windows, and their neighbors are CV windows.",
+  "2. Penalties and depth. Ridge, lasso and group lasso: the median over the 5 outer folds of the chosen lambda. The tree: the median depth.",
+  "3. Elastic net. The most frequent mix alpha over the 5 folds; if there is a tie, the alpha with the lower mean (over the 5 folds) of the best inner loss at that alpha. Then the median lambda among the folds that chose it.",
+  "4. Boosters. The median over the 5 folds of the CV refit rounds (round(1.2 x best)), with no further scaling.",
+  "5. MLP and GRU. Per seed, the median over the 5 folds of that seed's CV refit epochs. The MLP keeps its CV schedule (cosine over 100 epochs); the GRU uses its v2 refit schedule (warm-up, then cosine to 0) over exactly that many epochs. mu is averaged over the seeds, as in CV.",
+  "6. Random forest. Same configuration; s2 from its out-of-bag errors.",
+  "7. s2 for the test set. Per stock, the uncentered mean of the squared log out-of-fold residuals, log y - mu, of that cell's CV predictions (for multi-seed cells, the averaged predictions), over the training windows. Same back-transforms as CV: exp(mu - 1.5 s2) for RMSPE and exp(mu + s2) for QLIKE.",
+  "8. Tuned cells. Their tuned configuration (results/tuning_best.csv), under the same rules.",
+  "9. WLS. Fitted in levels on all CV windows, forecasts floored at 1e-5 (as every level model)."
+ ],
+ "final_fit_note": "Cells without hyperparameters (naive, HAR, HAR-log, HAR-FE, OLS) are fitted as in CV. The scoring rows reach the fits without their target; it is merged in only to score (load_final).",
+ "networks": {
+  "mlp": {
+   "hidden": [
+    256,
+    128,
+    64
+   ],
+   "dropout": 0.1,
+   "lr": 0.001,
+   "weight_decay": 1e-05,
+   "batch": 2048,
+   "max_epochs": 100,
+   "patience": 10,
+   "seeds": [
+    1,
+    2,
+    3
+   ],
+   "threads": 4
+  },
+  "gru": {
+   "recipe": "v2b",
+   "params": {
+    "hidden": 64,
+    "layers": 2,
+    "lr": 0.0005,
+    "warmup_epochs": 1,
+    "clip": 1.0,
+    "max_epochs": 40,
+    "patience": null,
+    "weight_decay": 1e-05,
+    "batch": 1024,
+    "seeds": [
+     1,
+     2,
+     3
+    ],
+    "threads": 8,
+    "device": "cpu"
+   },
+   "seeds_used": 3,
+   "description": "2 x GRU(64) on the 120 five-second steps of the window (7 channels) and the stock level; Adam, lr 5e-4, weight decay 1e-5, batch 1,024, gradient norm clipped at 1; linear warm-up over 1 epoch, then cosine to 0 over 40 epochs; all 40 inner epochs run, no early stopping, the epoch with the lowest inner MSE kept; refit for round(1.2 x best epoch) epochs with its own warm-up and cosine to 0; 3 seeds averaged.",
+   "differs_from_part0_table": "v2b replaces the part-0 table (60 epochs, early stopping with patience 8, v2a), changed on instruction during the run for a training reason (early stopping fired while the learning rate was still 0.83 and 0.67 of its peak)."
+  }
+ },
+ "tuned_cells": [
+  "lgb_tuned",
+  "xgb_tuned",
+  "cat_tuned",
+  "mlp_tuned"
+ ],
+ "path_set": "P",
+ "scoring": {
+  "metrics": [
+   "rmspe",
+   "qlike"
+  ],
+  "dm": "per-time_id mean losses, against HAR in levels on A, OLS on the same set and the previous set (a tuned cell against its default)",
+  "mcs": "90%, range statistic, 5,000 bootstrap replications, over the 41 untuned cells and over all 45"
+ }
+}
