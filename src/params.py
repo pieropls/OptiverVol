@@ -63,6 +63,8 @@ THREADS = int(os.environ.get("OPTIVER_THREADS", 8))   # per process
 MAX_ROUNDS = 10000                        # boosting cap (task 05; was 5,000, reached once: CatBoost on B, fold 2)
 EARLY_STOP = 100
 REFIT_FACTOR = 1.2                        # refit on 4 folds with round(1.2 * best iteration)
+CD_TOL = 1e-6                             # lasso / elastic net: duality-gap tolerance of coordinate descent
+CD_MAX_ITER = 10_000_000                  # sweeps per fit: every fit converges (task 05; was 100,000, too few on set C)
 
 LGB_PARAMS = dict(objective="regression", learning_rate=0.05, num_leaves=31, min_data_in_leaf=100,
                   feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1, deterministic=True,

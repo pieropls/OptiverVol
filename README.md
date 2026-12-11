@@ -197,7 +197,7 @@ Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% te
 
 **When regularization and flexibility pay** ([`training_size`](evaluation/training_size/training_size.ipynb)). Learning curves on C with 0.5% to 100% of each fold's training windows (penalties, early stopping and $s^2$ chosen inside the subsample, scored on the full validation fold).
 
-- **Penalties help only where OLS breaks down.** With 12 and 24 training time_ids per fold OLS falls apart (RMSPE 0.4173 and 0.7530) and ridge scores 0.2809 and 0.2673; at 48 ridge and the elastic net still beat OLS (DM $t$ −3.12, −3.29). At 124 the penalized models are worse than OLS ($t$ 4.15 to 5.21), and from 244 on they tie it.
+- **Penalties help only where OLS breaks down.** With 12 and 24 training time_ids per fold OLS falls apart (RMSPE 0.4173 and 0.7530) and ridge scores 0.2809 and 0.2673; at 48 ridge and the elastic net still beat OLS (DM $t$ −3.12, −3.30). At 124 the penalized models are worse than OLS ($t$ 4.15 to 5.21), and from 244 on they tie it.
 - **Flexible models need all the data.** LightGBM is worse than OLS at every size from 48 to 1,224 time_ids and ties it only at full size (0.2243 against 0.2246). The MLP crosses OLS last: it ties at 1,224 and is the best at full size on RMSPE (0.2229), and on QLIKE it is better from 1,224 on ($t$ −2.22, then −5.71).
 - **The flexible curves are still falling.** From 1,224 to 2,451 time_ids OLS moves from 0.2252 to 0.2246, LightGBM from 0.2267 to 0.2243 and the MLP from 0.2289 to 0.2229: the linear model has converged, the flexible ones are limited by the number of windows.
 

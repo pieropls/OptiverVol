@@ -30,7 +30,7 @@ from src import data
 from src.params import (VOL_FLOOR, LOG_COLS, LOG_CENTER_COLS, LOG1P_COLS, RAW_COLS, GROUPS, SETS,
                         SETC_TOOLS, WINDOW_GROUPS, GRID_SETS, N_FOLDS, OOF_DIR, MODEL_DIR, SPLIT_SEED,
                         ENET_L1_RATIOS, N_LAMBDAS, LGB_PARAMS, XGB_PARAMS, CAT_PARAMS, RF_PARAMS,
-                        DT_DEPTHS, DT_MIN_LEAF, MAX_ROUNDS, EARLY_STOP, REFIT_FACTOR)
+                        DT_DEPTHS, DT_MIN_LEAF, MAX_ROUNDS, EARLY_STOP, REFIT_FACTOR, CD_MAX_ITER, CD_TOL)
 
 OOF_COLS = ["stock_id", "time_id", "fold", "y", "mu", "s2", "yhat_rmspe", "yhat_qlike"]
 
@@ -451,10 +451,10 @@ def linear_path(kind, Z, t, w, groups, params=None):
         lams = [params["lambda"]] if params else np.logspace(-8, 2, N_LAMBDAS)
         return [({"lambda": float(l)}, Q @ ((Q.T @ c) / (ev + l))) for l in lams]
     if kind in ("lasso", "lasso_lev", "enet"):
-        # Coordinate descent. On set C the market features are nearly collinear (Gram condition
-        # number ~1e7) and the smallest penalties may stop before the duality-gap tolerance; the
-        # objective is then within ~1e-5 of its minimum. Such fits are flagged with
-        # "cd_not_converged" instead of raising warnings.
+        # Coordinate descent (warm starts along the path). On set C the market features are nearly collinear (Gram
+        # condition number ~1e7), so the smallest penalties need many sweeps to reach the duality-gap tolerance
+        # CD_TOL; CD_MAX_ITER is set so that they do. Each fit whose gap stays above the tolerance is flagged
+        # cd_not_converged = 1 (the solver's own test: gap > tol * ||t||^2; one ConvergenceWarning per such fit).
         import warnings
         from sklearn.exceptions import ConvergenceWarning
         ratios = [params["l1_ratio"]] if params else ((1.0,) if kind != "enet" else ENET_L1_RATIOS)
@@ -463,9 +463,12 @@ def linear_path(kind, Z, t, w, groups, params=None):
             kw = {"alphas": [params["lambda"]]} if params else {"alphas": N_LAMBDAS, "eps": 1e-6}
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always", ConvergenceWarning)
-                alphas, coefs, _ = enet_path(Zw, tw, l1_ratio=r, precompute=G * n, Xy=c * n, max_iter=100_000, tol=1e-6, **kw)
-            bad = sum(issubclass(x.category, ConvergenceWarning) for x in caught)
-            out += [({"lambda": float(a), "l1_ratio": r, "cd_not_converged": bad}, coefs[:, j]) for j, a in enumerate(alphas)]
+                alphas, coefs, gaps = enet_path(Zw, tw, l1_ratio=r, precompute=G * n, Xy=c * n, max_iter=CD_MAX_ITER,
+                                                tol=CD_TOL, **kw)
+            bad = np.asarray(gaps) * n > CD_TOL * float(tw @ tw)        # per fit (dual gaps are returned / n)
+            assert bad.sum() == sum(issubclass(x.category, ConvergenceWarning) for x in caught)
+            out += [({"lambda": float(a), "l1_ratio": r, "cd_not_converged": int(bad[j])}, coefs[:, j])
+                    for j, a in enumerate(alphas)]
         return out
     if kind == "glasso":
         if params:
