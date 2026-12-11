@@ -328,33 +328,42 @@ def fit_naive(tr, va, inner, set_name):
     return {"yhat": va["vol_rv_600"].to_numpy()}
 
 
-def fit_har(tr, va, inner, set_name):
-    """HAR in levels (Corsi, 2009, inside the window): pooled OLS of y on RV(600), RV(300), RV(150)."""
-    f = ols(tr[HAR_COLS].to_numpy(float), tr["y"].to_numpy())
-    return {"yhat": f(va[HAR_COLS].to_numpy(float))}
+def har_fp(a, b):
+    """HAR in levels fitted on rows a, forecast y for rows b."""
+    return ols(a[HAR_COLS].to_numpy(float), a["y"].to_numpy())(b[HAR_COLS].to_numpy(float))
 
 
-def fit_har_log(tr, va, inner, set_name):
-    """Log HAR, pooled: OLS of log y on the log RVs; back-transformed with the cross-fitted s2."""
-    def fp(a, b):
-        return ols(log_har(a), np.log(a["y"]))(log_har(b))
-    s2 = cross_fit_s2(fp, tr, inner)
-    return {"mu": fp(tr, va), "s2": s2_for(s2, va["stock_id"])}
+def har_log_fp(a, b):
+    """Log HAR fitted on rows a, mu for rows b."""
+    return ols(log_har(a), np.log(a["y"]))(log_har(b))
 
 
-def fit_har_fe(tr, va, inner, set_name):
-    """Log HAR with stock fixed effects: OLS on the log RVs and one dummy per stock (no FWL)."""
-    stocks = np.sort(tr["stock_id"].unique())
+def har_fe_fp(a, b):
+    """Log HAR with stock dummies fitted on rows a (the stocks of a), mu for rows b."""
+    stocks = np.sort(a["stock_id"].unique())
 
     def design(d):
         D = (d["stock_id"].to_numpy()[:, None] == stocks[None, :]).astype(float)
         return np.column_stack([D, log_har(d)])
+    beta = np.linalg.lstsq(design(a), np.log(a["y"].to_numpy()), rcond=None)[0]
+    return design(b) @ beta
 
-    def fp(a, b):
-        beta = np.linalg.lstsq(design(a), np.log(a["y"].to_numpy()), rcond=None)[0]
-        return design(b) @ beta
-    s2 = cross_fit_s2(fp, tr, inner)
-    return {"mu": fp(tr, va), "s2": s2_for(s2, va["stock_id"])}
+
+def fit_har(tr, va, inner, set_name):
+    """HAR in levels (Corsi, 2009, inside the window): pooled OLS of y on RV(600), RV(300), RV(150)."""
+    return {"yhat": har_fp(tr, va)}
+
+
+def fit_har_log(tr, va, inner, set_name):
+    """Log HAR, pooled: OLS of log y on the log RVs; back-transformed with the cross-fitted s2."""
+    s2 = cross_fit_s2(har_log_fp, tr, inner)
+    return {"mu": har_log_fp(tr, va), "s2": s2_for(s2, va["stock_id"])}
+
+
+def fit_har_fe(tr, va, inner, set_name):
+    """Log HAR with stock fixed effects: OLS on the log RVs and one dummy per stock (no FWL)."""
+    s2 = cross_fit_s2(har_fe_fp, tr, inner)
+    return {"mu": har_fe_fp(tr, va), "s2": s2_for(s2, va["stock_id"])}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -540,7 +549,10 @@ def fit_linear(tr, va, inner, set_name, kind="ols"):
     block = [i for i, (p, _) in enumerate(m.path_) if p.get("l1_ratio") == params.get("l1_ratio")]
     info = {**params, "cd_not_converged": int(sum(p.get("cd_not_converged", 0) for p, _ in m.path_ + full.path_)),
             "nonzero": int((np.abs(b) > 0).sum()), "n_coef": len(b),
-            "edge": len(block) > 1 and j in (block[0], block[-1])}
+            "edge": len(block) > 1 and j in (block[0], block[-1]), "inner_loss": loss[j]}
+    if kind == "enet":                       # best inner loss of each mix (the final fit's tie rule, evaluation)
+        info["inner_loss_by_l1_ratio"] = {str(r): min(x for (p, _), x in zip(m.path_, loss) if p["l1_ratio"] == r)
+                                          for r in ENET_L1_RATIOS}
     if kind == "glasso":
         info["groups"] = sorted({g for g, x in zip(full.groups, b) if x != 0})
     if full.level:

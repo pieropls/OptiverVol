@@ -22,6 +22,9 @@ for the MLP. One job per (outer fold, seed), then the combination:
 
     OMP_NUM_THREADS=<t> python -m src.nets gru_job <fold> <seed> [cpu|mps]     # 5 x GRU_SEEDS jobs
     python -m src.nets gru_combine                                             # cache/oof/gru__P.parquet
+
+Final fit (evaluation.FINAL_RULES): python -m src.nets test [dry] [--device mps] [--force] refits the MLP, the tuned MLP
+and the GRU on the CV windows and predicts the test windows (dry: folds 0-3 and fold 4; the GRU there is a smoke test).
 """
 
 import json
@@ -477,6 +480,36 @@ def gru_combine(seeds=None, P=None, folds=None):
     return missing
 
 
+# ----------------------------------------------------------------------------------------------
+# Final fit of the networks (evaluation.FINAL_RULES, rule 5): evaluation.final_run(..., fit=final_fit_net)
+# ----------------------------------------------------------------------------------------------
+def final_fit_net(model, set_name, tr, te, cfg, device=None):
+    """The MLP, the tuned MLP or the GRU refitted on the training rows tr, one network per seed of cfg["epochs"]
+    ({seed: epochs}, evaluation.final_config) on the refit schedule of CV; mu for the scoring rows te (no target),
+    averaged over the seeds. Scalers, the stock level and the target center come from tr."""
+    from src import evaluation
+    mus, y = [], np.log(tr["y"].to_numpy())
+    c = y.mean()
+    if model == "gru":
+        from src import features
+        P = GRU_PARAMS
+        X = features.load_paths(tr)
+        sc, level = PathScaler().fit(X), models.Prep([], standardize=True).fit(tr)
+        X = sc(X)
+        Xte, ste = sc(features.load_paths(te)), _level(level, te)
+        for seed, n in cfg["epochs"].items():
+            net, _, _ = train_gru(X, _level(level, tr), y - c, int(seed), epochs=int(n), P=P, device=device or P["device"])
+            mus.append(predict_gru(net, Xte, ste) + c)
+        return {"mu": np.mean(mus, axis=0)}
+    P = config(evaluation.tuned_params("mlp") if model == "mlp_tuned" else None)
+    p = models.Prep(models.set_columns(set_name, tr, linear=True), standardize=True).fit(tr)
+    X, Xte = p(tr).to_numpy(), p(te).to_numpy()
+    for seed, n in cfg["epochs"].items():
+        net, _, _ = train(X, y - c, int(seed), epochs=int(n), P=P)
+        mus.append(predict(net, Xte) + c)
+    return {"mu": np.mean(mus, axis=0)}
+
+
 if __name__ == "__main__":
     # python -m src.nets mlp [mlp_tuned ...] --sets C B A [--force]  |  python -m src.nets tune
     import argparse
@@ -499,6 +532,22 @@ if __name__ == "__main__":
         sys.exit()
     if sys.argv[1] == "gru_combine":         # average the seeds of every finished fold; the OOF file once all are done
         print("folds missing:", gru_combine(), flush=True)
+        sys.exit()
+    if sys.argv[1] == "test":                # final fit: test [dry] [--device mps] [--force]
+        from functools import partial
+        from src import evaluation, features
+        split, force = ("dry" if "dry" in sys.argv else "test"), "--force" in sys.argv
+        device = sys.argv[sys.argv.index("--device") + 1] if "--device" in sys.argv else None
+        fit = partial(final_fit_net, device=device)
+        for m, s in [c for c in evaluation.final_cells(torch=True) if c[0] != "gru"]:
+            evaluation.final_run(m, s, split, force=force, fit=fit)
+        if split == "dry":                   # the GRU of the dry run: a smoke test, 1 seed for 2 epochs
+            evaluation.final_run("gru", "P", "dry", force=force, fit=fit, cfg={"epochs": {GRU_PARAMS["seeds"][0]: 2}})
+            print(evaluation.dry_run_table().round(4).to_string())
+        else:
+            if not features.SEQ_TEST_PATH.exists():
+                features.build_paths(split="test")
+            evaluation.final_run("gru", "P", "test", force=force, fit=fit)
         sys.exit()
     if sys.argv[1] == "size":                # training size, set C
         from src import evaluation

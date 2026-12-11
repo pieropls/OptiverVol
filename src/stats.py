@@ -114,10 +114,15 @@ def grid_keys(tuned=True):
     return keys
 
 
-def grid_oofs(tuned=True):
-    """{(model, set): OOF frame} for every cell of the grid (cached files only)."""
+def grid_oofs(tuned=True, split="cv"):
+    """{(model, set): frame} for every cell of the grid: the cached CV out-of-fold predictions (split "cv"), or the
+    final fits' predictions with their target (split "dry": fold 4 as a stand-in test set; "test": the test windows;
+    evaluation.load_final)."""
     from src.models import load_oof
-    return {k: load_oof(*k) for k in grid_keys(tuned)}
+    if split == "cv":
+        return {k: load_oof(*k) for k in grid_keys(tuned)}
+    from src.evaluation import load_final
+    return {k: load_final(*k, split=split) for k in grid_keys(tuned)}
 
 
 def score_grid(oofs):
@@ -182,20 +187,39 @@ def shapley_table(grid, simple="ols", flexible=("tree", "rf", "xgb", "lgb", "cat
     return pd.DataFrame(rows)
 
 
-def write_cv_results(reps=5000):
-    """Write results/cv_scores.csv, dm_cv.csv, mcs_cv.csv (whole grid, and *_untuned: without the tuned rows)
-    and shapley_cv.csv from the cached OOF files."""
-    oofs = grid_oofs()
+def _write_results(oofs, paths, reps):
+    """Scores, DM tests and the 90% MCS (all cells, and *_untuned: without the tuned rows) of a grid of predictions;
+    paths: (scores, dm, mcs) files."""
     grid = score_grid(oofs)
-    grid.to_csv(RESULTS_DIR / "cv_scores.csv", index=False)
-    dm_table(oofs).to_csv(RESULTS_DIR / "dm_cv.csv", index=False)
+    grid.to_csv(paths[0], index=False)
+    dm_table(oofs).to_csv(paths[1], index=False)
     # MCS over the whole grid, and over the untuned cells only (the tuned CV scores are mildly optimistic)
     mc = mcs_table(oofs, reps=reps)
     untuned = mcs_table({k: o for k, o in oofs.items() if not k[0].endswith("_tuned")}, reps=reps)
     untuned = untuned.rename(columns={c: f"{c}_untuned" for c in untuned.columns if c not in ("model", "set")})
-    mc.merge(untuned, on=["model", "set"], how="left").to_csv(RESULTS_DIR / "mcs_cv.csv", index=False)
+    mc.merge(untuned, on=["model", "set"], how="left").to_csv(paths[2], index=False)
+    return grid
+
+
+def write_cv_results(reps=5000):
+    """Write results/cv_scores.csv, dm_cv.csv, mcs_cv.csv (whole grid, and *_untuned: without the tuned rows)
+    and shapley_cv.csv from the cached OOF files."""
+    grid = _write_results(grid_oofs(), [RESULTS_DIR / f for f in ("cv_scores.csv", "dm_cv.csv", "mcs_cv.csv")], reps)
     shapley_table(grid).to_csv(RESULTS_DIR / "shapley_cv.csv", index=False)
     return grid
+
+
+def write_split_results(split, reps=5000):
+    """The same tables for the final fits (evaluation.final_run), with the code of the CV tables: scores, DM against
+    HAR, OLS on the same set and the previous set, and the 90% MCS over all cells and over the untuned ones.
+    split "test": results/test_scores.csv, test_dm.csv, test_mcs.csv; "dry" (fold 4 as a stand-in test set):
+    cache/dry/dry_scores.csv, dry_dm.csv, dry_mcs.csv."""
+    from src.evaluation import FINAL_DIR
+    if split == "test":                     # load_final reads the test targets only with TEST_OPEN
+        paths = [RESULTS_DIR / f for f in ("test_scores.csv", "test_dm.csv", "test_mcs.csv")]
+    else:
+        paths = [FINAL_DIR[split] / f for f in (f"{split}_scores.csv", f"{split}_dm.csv", f"{split}_mcs.csv")]
+    return _write_results(grid_oofs(split=split), paths, reps)
 
 
 STABILITY_LABELS = {"har": "HAR", "ols": "OLS", "lgb": "LightGBM", "cat": "CatBoost", "mlp1": "MLP (1 seed)"}

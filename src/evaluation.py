@@ -733,6 +733,218 @@ def seed_run(model, j, force=False):
 
 
 # ----------------------------------------------------------------------------------------------
+# Final fit and test (evaluation/test). Written, and dry-run on fold 4, before the freeze.
+# ----------------------------------------------------------------------------------------------
+FINAL_RULES = """Final-fit rules, decided before any test score (the Method of evaluation/test):
+1. Training data. Every cell is refitted on all 3,064 CV windows (343,146 rows). The stock level, the scalers and set C
+   (market means, PCA, clusters, neighbor pool) are fitted on these windows. The test windows' set C is built with the
+   tools fitted on the CV windows, and their neighbors are CV windows.
+2. Penalties and depth. Ridge, lasso and group lasso: the median over the 5 outer folds of the chosen lambda. The tree:
+   the median depth.
+3. Elastic net. The most frequent mix alpha over the 5 folds; if there is a tie, the alpha with the lower mean (over
+   the 5 folds) of the best inner loss at that alpha. Then the median lambda among the folds that chose it.
+4. Boosters. The median over the 5 folds of the CV refit rounds (round(1.2 x best)), with no further scaling.
+5. MLP and GRU. Per seed, the median over the 5 folds of that seed's CV refit epochs. The MLP keeps its CV schedule
+   (cosine over 100 epochs); the GRU uses its v2 refit schedule (warm-up, then cosine to 0) over exactly that many
+   epochs. mu is averaged over the seeds, as in CV.
+6. Random forest. Same configuration; s2 from its out-of-bag errors.
+7. s2 for the test set. Per stock, the uncentered mean of the squared log out-of-fold residuals, log y - mu, of that
+   cell's CV predictions (for multi-seed cells, the averaged predictions), over the training windows. Same
+   back-transforms as CV: exp(mu - 1.5 s2) for RMSPE and exp(mu + s2) for QLIKE.
+8. Tuned cells. Their tuned configuration (results/tuning_best.csv), under the same rules.
+9. WLS. Fitted in levels on all CV windows, forecasts floored at 1e-5 (as every level model).
+Cells without hyperparameters (naive, HAR, HAR-log, HAR-FE, OLS) are fitted as in CV. The scoring rows reach the fits
+without their target; it is merged in only to score (load_final).
+"""
+FINAL_DIR = {"dry": CACHE_DIR / "dry", "test": TEST_DIR}
+TORCH_MODELS = ("mlp", "mlp_tuned", "gru")
+
+
+def final_frames(set_name, split):
+    """(training rows, scoring rows without the target) of the final fit.
+
+    split "test": all CV windows, and the test windows (TEST_OPEN only; set C from final_setc).
+    split "dry": folds 0-3 as the CV windows and fold 4 as a stand-in test set; set C is then the cached set C of
+    outer fold 4, whose tools were fitted on folds 0-3 and whose neighbors are windows of folds 0-3."""
+    from src import models
+    if split == "dry":
+        tr, te, _ = models.fold_frames(4, set_name)
+    else:
+        assert split == "test" and TEST_OPEN, "the test set is closed (params.TEST_OPEN = False)"
+        tr, te = data.cv_frame(), data.test_frame()
+        if models.uses_setc(set_name):
+            setc = final_setc()
+            tr = tr.merge(setc, on=["stock_id", "time_id"], how="left", validate="one_to_one")
+            te = te.merge(setc, on=["stock_id", "time_id"], how="left", validate="one_to_one")
+    return tr.reset_index(drop=True), te.drop(columns=["y"]).reset_index(drop=True)
+
+
+def final_setc():
+    """Set C of the final fit (rule 1): cross.CrossSection fitted on all CV time_ids and applied to the CV and the test
+    windows (cache/setc/final.parquet). TEST_OPEN only."""
+    import json
+    from src import cross
+    from src.params import SETC_DIR
+    assert TEST_OPEN, "the test set is closed (params.TEST_OPEN = False)"
+    path = SETC_DIR / "final.parquet"
+    if not path.exists():
+        cv = data.cv_frame()
+        df = pd.concat([cv, data.test_frame().drop(columns=["y"])], ignore_index=True)     # set C reads no target
+        cs = cross.CrossSection().fit(df, cv["time_id"].unique())
+        cs.transform(df).to_parquet(path, index=False)
+        path.with_suffix(".json").write_text(json.dumps(cs.summary(), default=float))
+    return pd.read_parquet(path)
+
+
+def final_config(model, set_name):
+    """Hyperparameters of the final fit of one cell, from its CV info file (rules 2 to 5 and 8)."""
+    from src import models
+    base = model.removesuffix("_tuned")
+    info = models.load_info(model, set_name)
+    if base in ("ridge", "lasso", "glasso"):
+        return {"lambda": float(np.median([i["lambda"] for i in info])), **({"l1_ratio": 1.0} if base == "lasso" else {})}
+    if base == "enet":
+        counts = pd.Series([i["l1_ratio"] for i in info]).value_counts()
+        top = sorted(counts[counts == counts.max()].index)
+        if len(top) > 1:
+            loss = {r: float(np.mean([i["inner_loss_by_l1_ratio"][str(r)] for i in info])) for r in top}
+            top = [min(loss, key=loss.get)]
+        r = float(top[0])
+        return {"l1_ratio": r, "lambda": float(np.median([i["lambda"] for i in info if i["l1_ratio"] == r]))}
+    if base == "tree":
+        return {"depth": int(np.median([i["depth"] for i in info]))}
+    if base in ("lgb", "xgb", "cat"):
+        return {"rounds": int(np.median([i["refit_rounds"] for i in info]))}
+    if base in ("mlp", "gru"):
+        seeds = [s["seed"] for s in info[0]["seeds"]]
+        assert all([s["seed"] for s in i["seeds"]] == seeds for i in info)
+        return {"epochs": {int(s): int(np.median([i["seeds"][j]["refit_epochs"] for i in info])) for j, s in enumerate(seeds)}}
+    return {}
+
+
+def final_s2(model, set_name, tr):
+    """Rule 7: per stock, the mean of (log y - mu)^2 over the cell's CV out-of-fold rows of the training windows."""
+    from src import models
+    oof = models.load_oof(model, set_name)
+    oof = oof[oof["time_id"].isin(tr["time_id"].unique())]
+    assert len(oof) == len(tr), "the training windows do not match the out-of-fold rows"
+    return models.stock_s2(np.log(oof["y"].to_numpy()), oof["mu"].to_numpy(), oof["stock_id"])
+
+
+def final_fit(model, set_name, tr, te, cfg):
+    """One non-torch cell fitted on the training rows tr with the configuration cfg (final_config): mu (log models) or
+    yhat (level models) for the scoring rows te, which carry no target; the random forest also returns its s2 from the
+    out-of-bag errors (rule 6)."""
+    from src import models
+    from src.params import RF_PARAMS, DT_MIN_LEAF
+    base = model.removesuffix("_tuned")
+    if base == "naive":
+        return {"yhat": te["vol_rv_600"].to_numpy()}
+    if base == "har":
+        return {"yhat": models.har_fp(tr, te)}
+    if base == "har_log":
+        return {"mu": models.har_log_fp(tr, te)}
+    if base == "har_fe":
+        return {"mu": models.har_fe_fp(tr, te)}
+    if base in models.LINEAR:
+        m = models.LinearFit(base, models.set_columns(set_name, tr, linear=True)).fit(tr, cfg or None)
+        pred = m.predict(te, m.path_[0][1])
+        return {"yhat": pred} if m.level else {"mu": pred}
+    p = models.Prep(models.set_columns(set_name, tr)).fit(tr)
+    X, Xte, logy = p(tr).to_numpy(), p(te).to_numpy(), np.log(tr["y"].to_numpy())
+    if base == "tree":
+        from sklearn.tree import DecisionTreeRegressor
+        m = DecisionTreeRegressor(max_depth=cfg["depth"], min_samples_leaf=DT_MIN_LEAF, random_state=0).fit(X, logy)
+        return {"mu": m.predict(Xte)}
+    if base == "rf":
+        from sklearn.ensemble import RandomForestRegressor
+        m = RandomForestRegressor(**RF_PARAMS).fit(X, logy)
+        return {"mu": m.predict(Xte), "s2_stock": models.stock_s2(logy, m.oob_prediction_, tr["stock_id"])}
+    params = tuned_params(base) if model.endswith("_tuned") else None
+    m, n, _ = models._boost(base, p(tr), logy, rounds=cfg["rounds"], params=params)
+    return {"mu": models._predict(base, m, p(te), n)}
+
+
+def final_path(model, set_name, split):
+    return FINAL_DIR[split] / f"{model}__{set_name}.parquet"
+
+
+def final_run(model, set_name, split, force=False, fit=None, cfg=None):
+    """Final fit of one cell on `split` ("dry" or "test"): predictions for the scoring rows (stock_id, time_id, fold,
+    mu, s2, yhat_rmspe, yhat_qlike; no target) in cache/<split>/<model>__<set>.parquet, and the configuration, sizes
+    and seconds in .json. `fit` is final_fit, or nets.final_fit_net for the networks; `cfg` overrides final_config
+    (the GRU smoke test of the dry run)."""
+    import json
+    import time
+    from src import models
+    from src.params import VOL_FLOOR
+    path = final_path(model, set_name, split)
+    if path.exists() and not force:
+        return pd.read_parquet(path)
+    tr, te = final_frames(set_name, split)
+    cfg = final_config(model, set_name) if cfg is None else cfg
+    t0 = time.time()
+    out = (fit or final_fit)(model, set_name, tr, te, cfg)
+    pred = te[["stock_id", "time_id", "fold"]].copy()
+    if "yhat" in out:
+        yhat = np.maximum(np.asarray(out["yhat"], float), VOL_FLOOR)
+        pred["mu"], pred["s2"], pred["yhat_rmspe"], pred["yhat_qlike"] = np.log(yhat), np.nan, yhat, yhat
+    else:
+        s2 = models.s2_for(out["s2_stock"] if "s2_stock" in out else final_s2(model, set_name, tr), te["stock_id"])
+        pred["mu"], pred["s2"] = np.asarray(out["mu"], float), s2
+        pred["yhat_rmspe"] = models.back_transform(pred["mu"], s2, "rmspe")
+        pred["yhat_qlike"] = models.back_transform(pred["mu"], s2, "qlike")
+    assert np.isfinite(pred[["mu", "yhat_rmspe", "yhat_qlike"]].to_numpy()).all() and (pred["yhat_rmspe"] > 0).all()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pred.to_parquet(path, index=False)
+    path.with_suffix(".json").write_text(json.dumps(
+        {"model": model, "set": set_name, "split": split, "config": cfg, "seconds": round(time.time() - t0, 2),
+         "train_rows": len(tr), "train_time_ids": int(tr["time_id"].nunique()), "rows": len(te),
+         "s2": "out of bag" if "s2_stock" in out else ("none (level model)" if "yhat" in out else "rule 7")},
+        indent=1, default=float))
+    print(f"final {split} {model} {set_name}: {time.time() - t0:.1f} s, config {cfg}", flush=True)
+    return pred
+
+
+def load_final(model, set_name, split):
+    """Final-fit predictions of one cell with the target merged in, for scoring only (after every fit)."""
+    from src import models
+    pred = pd.read_parquet(final_path(model, set_name, split))
+    y = (models.cv_data() if split == "dry" else data.test_frame())[["stock_id", "time_id", "y"]]
+    return pred.merge(y, on=["stock_id", "time_id"], how="left", validate="one_to_one")[models.OOF_COLS]
+
+
+def final_cells(torch=False):
+    """The cells of the freeze list (stats.grid_keys), without (torch=False) or with only (True) the networks."""
+    from src import stats
+    return [(m, s) for m, s in stats.grid_keys() if (m in TORCH_MODELS) == torch]
+
+
+def dry_run_table():
+    """results/dry_run.csv: each cell fitted on folds 0-3 under the final-fit rules and scored on fold 4 (its stand-in
+    score), against its CV score on fold 4 (the fold-4 rows of its out-of-fold file); gap in %, and a flag when either
+    metric is more than 2% apart. The GRU of the dry run is a smoke test (1 seed, 2 epochs), not comparable."""
+    from src import models, stats
+    rows = []
+    for m, s in stats.grid_keys():
+        if not final_path(m, s, "dry").exists():
+            continue
+        a = stats.scores(load_final(m, s, "dry"))
+        o = models.load_oof(m, s)
+        b = stats.scores(o[o["fold"] == 4])
+        r = {"model": m, "set": s}
+        for metric in ("rmspe", "qlike"):
+            r[f"{metric}_stand_in"], r[f"{metric}_cv_fold4"] = a[metric], b[metric]
+            r[f"{metric}_gap_pct"] = 100 * (a[metric] / b[metric] - 1)
+        r["smoke"] = m == "gru"
+        r["flag"] = (not r["smoke"]) and max(abs(r["rmspe_gap_pct"]), abs(r["qlike_gap_pct"])) > 2
+        rows.append(r)
+    out = pd.DataFrame(rows)
+    from src.params import RESULTS_DIR
+    out.to_csv(RESULTS_DIR / "dry_run.csv", index=False)
+    return out
+
+# ----------------------------------------------------------------------------------------------
 # Command line
 # ----------------------------------------------------------------------------------------------
 if __name__ == "__main__":
@@ -762,6 +974,15 @@ if __name__ == "__main__":
             for m in args:
                 size_run(m, frac)
         training_size_table()
+    elif cmd == "test":                     # python -m src.evaluation test [dry] [--force]: every non-torch cell
+        split = "dry" if "dry" in args else "test"
+        for m, s in final_cells():
+            final_run(m, s, split, force="--force" in args)
+        if split == "dry":
+            print(dry_run_table().round(4).to_string())
+        if all(final_path(m, s, split).exists() for m, s in final_cells() + final_cells(torch=True)):
+            from src import stats
+            print(stats.write_split_results(split))
     elif cmd == "seeds":                    # python -m src.evaluation seeds [rf lgb ...] (seed runs, results/seeds.csv)
         from src import stats
         for m in args or SEED_MODELS:

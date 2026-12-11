@@ -15,7 +15,7 @@ from joblib import Parallel, delayed
 
 from src import data
 from src.data import KEYS, PRICE_COLS, SIZE_COLS
-from src.params import CACHE_DIR, FEATURES_PATH, N_SECONDS, HORIZONS, WINDOW_FEATURES
+from src.params import CACHE_DIR, FEATURES_PATH, N_SECONDS, HORIZONS, WINDOW_FEATURES, TEST_OPEN
 
 PRICE_TOL = 2e-7          # prices are float32 near 1: equal within a few float32 ulps
 
@@ -303,6 +303,8 @@ def sign_counts(n_jobs=8):
 SEQ_CHANNELS = ("r_wap1", "r_wap_star", "spread", "log_depth1", "imb1", "trade_size", "trade_count")
 SEQ_PATH = CACHE_DIR / "seq" / "paths.npy"         # float32 (n_windows, 120, 7), CV windows only
 SEQ_INDEX = CACHE_DIR / "seq" / "index.parquet"    # stock_id, time_id of each row of paths.npy
+SEQ_TEST_PATH = CACHE_DIR / "seq" / "test_paths.npy"           # the test windows (final fit only, TEST_OPEN)
+SEQ_TEST_INDEX = CACHE_DIR / "seq" / "test_index.parquet"
 
 
 def stock_paths(stock_id, keep):
@@ -344,24 +346,36 @@ def stock_paths(stock_id, keep):
     return time_ids, out
 
 
-def build_paths(n_jobs=8):
-    """cache/seq/paths.npy and index.parquet for the CV windows; test windows are never read."""
-    cv = data.cv_frame()[KEYS]
-    keep = set(cv["time_id"].unique())
+def build_paths(n_jobs=8, split="cv"):
+    """cache/seq/paths.npy and index.parquet for the CV windows (split "cv"; test windows are never read), or
+    test_paths.npy and test_index.parquet for the test windows (split "test": the final fit of the GRU, only once the
+    test set is open). Reads the book and the trades of those windows only, never a target."""
+    if split == "test":
+        assert TEST_OPEN, "the test set is closed (params.TEST_OPEN = False)"
+        win, out, out_idx = data.test_frame()[KEYS + ["fold"]], SEQ_TEST_PATH, SEQ_TEST_INDEX
+    else:
+        win, out, out_idx = data.cv_frame()[KEYS + ["fold"]], SEQ_PATH, SEQ_INDEX
+    keep = set(win["time_id"].unique())
     stocks = data.stock_ids()
     res = Parallel(n_jobs=n_jobs, prefer="threads")(delayed(stock_paths)(s, keep) for s in stocks)
     idx = pd.concat([pd.DataFrame({"stock_id": s, "time_id": t}) for s, (t, _) in zip(stocks, res)], ignore_index=True)
     arr = np.concatenate([a for _, a in res])
-    assert len(idx) == len(cv) and len(idx.merge(cv, on=KEYS)) == len(cv), "paths do not match the CV windows"
-    SEQ_PATH.parent.mkdir(parents=True, exist_ok=True)
-    np.save(SEQ_PATH, arr)
-    data.assert_closed(idx.merge(data.cv_frame()[KEYS + ["fold"]], on=KEYS)).to_parquet(SEQ_INDEX, index=False)
+    assert len(idx) == len(win) and len(idx.merge(win, on=KEYS)) == len(win), "paths do not match the windows"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    np.save(out, arr)
+    idx.merge(win, on=KEYS).to_parquet(out_idx, index=False)
     return idx, arr
 
 
 def load_paths(frame):
-    """Rows of paths.npy in the order of `frame` (stock_id, time_id)."""
+    """Rows of the window paths in the order of `frame` (stock_id, time_id): paths.npy for a frame of CV windows,
+    test_paths.npy for a frame of test windows (built by build_paths(split="test") once the test set is open)."""
     idx = pd.read_parquet(SEQ_INDEX, columns=KEYS).reset_index().rename(columns={"index": "row"})
     rows = frame[KEYS].merge(idx, on=KEYS, how="left", validate="one_to_one")["row"]
-    assert rows.notna().all(), "window without a path"
-    return np.load(SEQ_PATH, mmap_mode="r")[rows.to_numpy(np.int64)]
+    if rows.notna().all():
+        return np.load(SEQ_PATH, mmap_mode="r")[rows.to_numpy(np.int64)]
+    assert TEST_OPEN and rows.isna().all() and SEQ_TEST_PATH.exists(), "window without a path"
+    idx = pd.read_parquet(SEQ_TEST_INDEX, columns=KEYS).reset_index().rename(columns={"index": "row"})
+    rows = frame[KEYS].merge(idx, on=KEYS, how="left", validate="one_to_one")["row"]
+    assert rows.notna().all(), "test window without a path"
+    return np.load(SEQ_TEST_PATH, mmap_mode="r")[rows.to_numpy(np.int64)]
