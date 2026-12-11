@@ -38,7 +38,7 @@ LOG_DIR = REPO_DIR / "logs"
 # ----------------------------------------------------------------------------------------------
 # The 20% test windows (fold -1) are opened once, by the test task, from a tagged commit. Until then
 # every function that could fit on, score, plot or summarize them asserts TEST_OPEN.
-TEST_OPEN = False
+TEST_OPEN = True
 
 # ----------------------------------------------------------------------------------------------
 # Data
