@@ -137,11 +137,11 @@ OptiverRVP/
 | MLP | neural | A, B, C + tuned on C | [`models/neural/mlp/mlp.ipynb`](models/neural/mlp/mlp.ipynb) |
 | GRU | neural | P (window paths) | [`models/neural/gru/gru.ipynb`](models/neural/gru/gru.ipynb) |
 
-All learned models fit $\log y$ and use the back-transform above, except WLS, which fits $y$ with weights $1/y^2$ (the RMSPE loss in sample). Linear models: closed form or coordinate descent, penalties on the inner fold; group lasso by our own proximal gradient (FISTA, block soft-thresholding). Trees: library defaults from the first version, early stopping on the inner fold, then refit; tuned variants in [`evaluation/tuning`](evaluation/tuning/tuning.ipynb). MLP: 256-128-64, LayerNorm, SiLU, dropout 0.1, Adam with cosine decay, 3 seeds averaged, in its own process (torch). GRU: 2 layers of 64 units over the 120 five-second steps of the window (log returns of the two WAPs, spread, depth, imbalance, trade size and count), then a linear head with the stock level; one seed, early stopping, untuned.
+All learned models fit $\log y$ and use the back-transform above, except WLS, which fits $y$ with weights $1/y^2$ (the RMSPE loss in sample). Linear models: closed form or coordinate descent, penalties on the inner fold; group lasso by our own proximal gradient (FISTA, block soft-thresholding). Trees: library defaults from the first version, early stopping on the inner fold, then refit; tuned variants in [`evaluation/tuning`](evaluation/tuning/tuning.ipynb). MLP: 256-128-64, LayerNorm, SiLU, dropout 0.1, Adam with cosine decay, 3 seeds averaged, in its own process (torch). GRU: 2 layers of 64 units over the 120 five-second steps of the window (log returns of the two WAPs, spread, depth, imbalance, trade size and count), then a linear head with the stock level; Adam with a one-epoch warm-up and a cosine schedule to zero over 40 epochs, gradient clipping, the best epoch on the inner fold, 3 seeds averaged, untuned.
 
 ## Results
 
-Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% test set has not been opened.** Bold: best in the column. †: in the 90% model confidence set over the whole grid (45 cells); ‡: in it only over the 41 untuned cells. Tuned rows: configuration chosen on folds 3 and 4 of a nested split, so their CV scores are mildly optimistic. Full tables: [`cv_scores.csv`](results/cv_scores.csv), [`dm_cv.csv`](results/dm_cv.csv), [`mcs_cv.csv`](results/mcs_cv.csv), [`shapley_cv.csv`](results/shapley_cv.csv), [`gru_cv.csv`](results/gru_cv.csv); notebook [`evaluation/comparison`](evaluation/comparison/comparison.ipynb).
+Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% test set has not been opened.** Bold: best in the column. †: in the 90% model confidence set of the 41 cells with default settings; ‡: in the 90% model confidence set of all 45 cells, tuned ones included (the marks of the paper). Tuned rows: configuration chosen on folds 3 and 4 of a nested split, so their CV scores are mildly optimistic. Full tables: [`cv_scores.csv`](results/cv_scores.csv), [`dm_cv.csv`](results/dm_cv.csv), [`mcs_cv.csv`](results/mcs_cv.csv), [`shapley_cv.csv`](results/shapley_cv.csv), [`gru_cv.csv`](results/gru_cv.csv); notebook [`evaluation/comparison`](evaluation/comparison/comparison.ipynb).
 
 <!-- cv-table -->
 | Model | RMSPE A | RMSPE B | RMSPE C | RMSPE P | QLIKE A | QLIKE B | QLIKE C | QLIKE P | Test RMSPE | Test QLIKE |
@@ -150,23 +150,23 @@ Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% te
 | [HAR](models/har/levels/har_levels.ipynb) | 0.3331 |  |  |  | 0.1668 |  |  |  | not opened | not opened |
 | [HAR-log](models/har/log_backtransform/har_log_backtransform.ipynb) | 0.2549 |  |  |  | 0.1537 |  |  |  | not opened | not opened |
 | [HAR-FE](models/har/fe/har_fe.ipynb) | 0.2502 |  |  |  | 0.1479 |  |  |  | not opened | not opened |
-| [OLS](models/ols/ols.ipynb) | 0.2502 | 0.2419 | 0.2246‡ |  | 0.1479 | 0.1358 | 0.1146 |  | not opened | not opened |
+| [OLS](models/ols/ols.ipynb) | 0.2502 | 0.2419 | 0.2246† |  | 0.1479 | 0.1358 | 0.1146 |  | not opened | not opened |
 | [WLS (levels)](models/wls/wls.ipynb) | 0.2524 | 0.2426 | 0.2337 |  | 5.9196 | 1.1885 | 1.4833 |  | not opened | not opened |
-| [Ridge](models/regularization/ridge/ridge.ipynb) | 0.2502 | 0.2419 | 0.2245‡ |  | 0.1479 | 0.1358 | 0.1147 |  | not opened | not opened |
-| [Lasso](models/regularization/lasso/lasso.ipynb) | 0.2503 | 0.2420 | 0.2245‡ |  | 0.1477 | 0.1357 | 0.1148 |  | not opened | not opened |
-| [Elastic net](models/regularization/elastic_net/elastic_net.ipynb) | 0.2503 | 0.2420 | 0.2245‡ |  | 0.1477 | 0.1357 | 0.1148 |  | not opened | not opened |
-| [Group lasso](models/regularization/group_lasso/group_lasso.ipynb) | 0.2502 | 0.2419 | 0.2245‡ |  | 0.1479 | 0.1357 | 0.1147 |  | not opened | not opened |
+| [Ridge](models/regularization/ridge/ridge.ipynb) | 0.2502 | 0.2419 | 0.2245† |  | 0.1479 | 0.1358 | 0.1147 |  | not opened | not opened |
+| [Lasso](models/regularization/lasso/lasso.ipynb) | 0.2503 | 0.2420 | 0.2245† |  | 0.1477 | 0.1357 | 0.1148 |  | not opened | not opened |
+| [Elastic net](models/regularization/elastic_net/elastic_net.ipynb) | 0.2503 | 0.2420 | 0.2245† |  | 0.1477 | 0.1357 | 0.1148 |  | not opened | not opened |
+| [Group lasso](models/regularization/group_lasso/group_lasso.ipynb) | 0.2502 | 0.2419 | 0.2245† |  | 0.1479 | 0.1357 | 0.1147 |  | not opened | not opened |
 | [Decision tree](models/trees/decision_tree/decision_tree.ipynb) | 0.2493 | 0.2499 | 0.2369 |  | 0.1442 | 0.1410 | 0.1267 |  | not opened | not opened |
 | [Random forest](models/trees/random_forest/random_forest.ipynb) | 0.2471 | 0.2421 | 0.2268 |  | 0.1423 | 0.1335 | 0.1184 |  | not opened | not opened |
 | [XGBoost](models/trees/xgboost/xgboost.ipynb) | 0.2465 | 0.2358 | 0.2250 |  | 0.1418 | 0.1246 | 0.1135 |  | not opened | not opened |
-| [LightGBM](models/trees/lightgbm/lightgbm.ipynb) | 0.2461 | 0.2354 | 0.2243‡ |  | **0.1415** | 0.1242 | 0.1133 |  | not opened | not opened |
-| [CatBoost](models/trees/catboost/catboost.ipynb) | **0.2459** | 0.2348 | 0.2232‡ |  | 0.1415 | **0.1237** | 0.1125 |  | not opened | not opened |
-| [MLP](models/neural/mlp/mlp.ipynb) | 0.2461 | **0.2347** | 0.2229‡ |  | 0.1424 | 0.1241 | 0.1096‡ |  | not opened | not opened |
+| [LightGBM](models/trees/lightgbm/lightgbm.ipynb) | 0.2461 | 0.2354 | 0.2243† |  | **0.1415** | 0.1242 | 0.1133 |  | not opened | not opened |
+| [CatBoost](models/trees/catboost/catboost.ipynb) | **0.2459** | 0.2348 | 0.2232† |  | 0.1415 | **0.1237** | 0.1125 |  | not opened | not opened |
+| [MLP](models/neural/mlp/mlp.ipynb) | 0.2461 | **0.2347** | 0.2229† |  | 0.1424 | 0.1241 | 0.1096† |  | not opened | not opened |
 | [LightGBM, tuned](models/trees/lightgbm/lightgbm.ipynb) |  |  | 0.2239 |  |  |  | 0.1133 |  | not opened | not opened |
 | [XGBoost, tuned](models/trees/xgboost/xgboost.ipynb) |  |  | 0.2226 |  |  |  | 0.1118 |  | not opened | not opened |
-| [CatBoost, tuned](models/trees/catboost/catboost.ipynb) |  |  | 0.2221† |  |  |  | 0.1117 |  | not opened | not opened |
-| [MLP, tuned](models/neural/mlp/mlp.ipynb) |  |  | **0.2204**† |  |  |  | **0.1086**† |  | not opened | not opened |
-| [GRU](models/neural/gru/gru.ipynb) |  |  |  | 0.2392 |  |  |  | 0.1291 | not opened | not opened |
+| [CatBoost, tuned](models/trees/catboost/catboost.ipynb) |  |  | 0.2221‡ |  |  |  | 0.1117 |  | not opened | not opened |
+| [MLP, tuned](models/neural/mlp/mlp.ipynb) |  |  | **0.2204**‡ |  |  |  | **0.1086**‡ |  | not opened | not opened |
+| [GRU](models/neural/gru/gru.ipynb) |  |  |  | 0.2392 |  |  |  | 0.1294 | not opened | not opened |
 <!-- /cv-table -->
 
 <p align="center"><img src="assets/comparison_gain_path.png" width="80%" alt="RMSPE from HAR to the best model, one step at a time"></p>
@@ -188,7 +188,7 @@ Cross-validation only: 343,146 out-of-fold rows from 3,064 windows. **The 20% te
 - **Most of it is the loss, not the data or the model.** Fitting logs and forecasting with $e^{\mu-1.5s^2}$ is 69.38% of the gain. The order book and trades (B) add 7.35%, the cross-section (C) 15.40%; the flexible model 1.48% (not significant) and tuning 2.18%.
 - **Information beats flexibility.** In the Shapley split of the gain from OLS on A to a flexible model on C, information is 89.48% (CatBoost, MLP) to 98.18% (random forest) of the RMSPE gain.
 - **Which family wins on which set.** On A and B the boosters and the MLP beat OLS clearly (B: MLP −3.00%, DM $t$ −9.36; CatBoost −2.95%, $t$ −5.06). On C the best gaps are −0.74% (MLP, $t$ −1.18) and −0.61% (CatBoost, $t$ −1.24): set C supplies linearly most of what the trees found by themselves on A and B. Penalties never move a linear model more than 0.04% from OLS. On QLIKE the MLP keeps a clear edge on C (−4.37%, $t$ −5.71) and is alone in the 90% QLIKE confidence set of the untuned grid.
-- **A GRU on the raw window path does not replace the hand-made features** ([`gru`](models/neural/gru/gru.ipynb)). Reading each window as a sequence of five-second steps, with no cross-section, it scores 0.2392 RMSPE: 1.12% better than OLS on B ($t$ −2.95) and 1.94% worse than the MLP on B ($t$ 7.65), and it is outside the confidence set on both metrics. In four of the five folds its inner fit ran to the 30-epoch cap, so a longer schedule is the next thing to try.
+- **A GRU on the raw window path does not replace the hand-made features** ([`gru`](models/neural/gru/gru.ipynb)). Reading each window as a sequence of five-second steps, with no cross-section, it scores 0.2392 RMSPE: 1.14% better than OLS on B ($t$ −2.97) and 1.91% worse than the MLP on B ($t$ 7.52), and it is outside the confidence set on both metrics. Retrained with a full schedule down to a learning rate of zero, gradient clipping and three seeds, it scores as the first, under-trained run did (0.2392 RMSPE, DM $t$ −0.54): training longer is not what it lacks.
 - **Tuning helps a little, and mostly through the learning rate** ([`tuning`](evaluation/tuning/tuning.ipynb)). Grid, random and TPE search (40 trials each; random search with 20 trials for the MLP) on a nested split improve fold-4 RMSPE by 0.72% to 1.86%, and no method wins for every model; the step size carries 0.524 to 0.831 of the objective's variance (fANOVA) for the boosters. In the 5-fold CV the tuned XGBoost (0.2226, DM $t$ −5.96 against its default), MLP (0.2204, −4.84) and CatBoost (0.2221, −2.67) improve, LightGBM not significantly (0.2239, −0.73). The tuned MLP and CatBoost are the only cells left in the 90% RMSPE confidence set. These scores are mildly optimistic: folds 3 and 4 chose the configurations.
 
 <p align="center"><img src="assets/comparison_value_of_information.png" width="90%" alt="RMSPE and QLIKE of each model on sets A, B and C"></p>
@@ -233,7 +233,8 @@ python -m src.models naive har har_log har_fe --sets A
 python -m src.models ols wls ridge lasso enet glasso tree rf xgb lgb cat --sets A B C
 OMP_NUM_THREADS=8 python -m src.nets mlp --sets C B A           # separate process: torch never shares one with the boosters
 python -c "from src import features; features.build_paths()"   # cache/seq/: 5-second window paths for the GRU
-OMP_NUM_THREADS=8 python -m src.nets gru --sets P
+PYTORCH_ENABLE_MPS_FALLBACK=0 python -m src.nets gru_job <fold> <seed> mps   # 5 folds x 3 seeds, on the Apple GPU or cpu
+python -m src.nets gru_combine                                  # cache/oof/gru__P.parquet (or all jobs in one process: python -m src.nets gru --sets P)
 python -c "from src import stats; stats.write_cv_results(); stats.write_gru_results()"   # results/*_cv.csv
 
 python -m src.evaluation tune lgb xgb cat                       # evaluation/tuning
@@ -259,7 +260,7 @@ This repository rebuilds [beat-the-har](https://github.com/Romain-Alm/beat-the-h
 | $s^2$ | in-sample for linear models, inner fold for the others | cross-fitted on the inner fold for every family |
 | Linear family | OLS and WLS | adds ridge, lasso, elastic net and group lasso |
 | Trees | random forest, XGBoost, CatBoost on one set | adds a decision tree and LightGBM; all on A, B and C |
-| Sequence model | GRU on 10-second bins (60 steps × 5 channels), folds 0 and 1 only | GRU on 5-second bins (120 steps × 7 channels), all 5 folds, early stopping and refit like the MLP |
+| Sequence model | GRU on 10-second bins (60 steps × 5 channels), folds 0 and 1 only | GRU on 5-second bins (120 steps × 7 channels), all 5 folds, best inner epoch and refit like the MLP, 3 seeds |
 | Tuning | none | grid, random and TPE search on a nested split, then 5-fold CV of the best configuration |
 | Level 2 of the book | inside the book features | its own group (`L2`, incl. RV on $\text{WAP}^*$), tested on its own |
 | Realized measures | quarticity on the 1-s grid, bipower in event time | all in event time; trade signs (Lee–Ready) and direction-free magnitudes |

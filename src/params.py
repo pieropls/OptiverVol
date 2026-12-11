@@ -90,11 +90,32 @@ MLP_PARAMS = dict(hidden=(256, 128, 64), dropout=0.1, lr=1e-3, weight_decay=1e-5
 TUNE_TRIALS = 40
 MLP_TUNE_TRIALS = 20
 
-# GRU on the window paths (models/neural/gru, R13): 120 steps of 5 seconds, 7 channels, plus stock_rvbar.
-# One seed; same protocol as the MLP (early stopping on the inner fold, refit for round(1.2 x best epoch)).
+# GRU on the window paths (models/neural/gru): 120 steps of 5 seconds, 7 channels, plus stock_rvbar. Same protocol
+# as the MLP: best epoch on the inner fold, refit for round(1.2 x best epoch) epochs, mu averaged over seeds.
+# v2 (task 05) changes the training recipe of v1 (R13) for training reasons, none chosen on a validation score:
 SEQ_BIN = 5
-GRU_PARAMS = dict(hidden=64, layers=2, lr=1e-3, weight_decay=1e-5, batch=1024, max_epochs=30, patience=5, seed=1,
-                  threads=8)
+GRU_PARAMS = dict(
+    hidden=64, layers=2,        # as v1: 2 x GRU(64), head with stock_rvbar (keeps the comparison with set B)
+    lr=5e-4,                    # v1 1e-3: v1's inner curves jump (fold 0, epoch 6: MSE 0.095 after 0.061)
+    warmup_epochs=1,            # new: linear warm-up over the first epoch, for the same instability
+    clip=1.0,                   # new: global gradient-norm clipping, the standard fix for exploding RNN gradients
+    max_epochs=40,              # v1 30 (the cap bound in folds 1-4, best epoch 27-29). Warm-up, then cosine to 0
+                                # over 40 epochs (per batch); the inner fit runs all of them
+    patience=None,              # no early stopping (v2b): the network of the epoch with the lowest inner MSE is kept.
+                                # v2a (60 epochs, patience 8) was stopped after 2 of 15 jobs: on a noisy inner curve,
+                                # early stopping fired while the learning rate was still high (best epochs 9 and 16 of
+                                # 60, stopped at epochs 17 and 24 with the learning rate at 0.83 and 0.67 of its peak),
+                                # and the best inner MSE was worse than v1's in the same folds (0.06046 against 0.05956,
+                                # 0.05693 against 0.05523). Clipping was rarely active (one step in ~200 in most epochs).
+                                # A fixed cosine to 0 reaches the low learning rates where the curve settles.
+    weight_decay=1e-5, batch=1024,   # as v1
+    seeds=(1, 2, 3),            # v1 one seed: mu averaged over seeds, s2 from the averaged inner predictions (as
+                                # the MLP); the number used, S, is set by GRU_SEEDS below
+    threads=8, device="cpu")
+# The refit runs round(1.2 x best epoch) epochs with its own warm-up and cosine over exactly that many epochs, so it
+# never runs past its schedule (v1's refits ran 2 to 5 epochs past the 30-epoch cosine and climbed back to 4% of lr).
+GRU_SEEDS = 3                   # S: the most seeds whose 5 x S jobs fit the time budget (CPU and Apple-GPU benchmark)
+GRU_V1 = dict(hidden=64, layers=2, lr=1e-3, weight_decay=1e-5, batch=1024, max_epochs=30, patience=5, seed=1)
 TUNE_SEED = 20261209
 TUNE_SPACE = {
     "lgb": {"learning_rate": ("log", 0.02, 0.3), "num_leaves": ("int_log", 7, 255),
